@@ -593,10 +593,16 @@ int wd_h264cap_next(void *handle, int wait_ms, int force_idr,
         cap->_encLen = 0;
         [cap->_encCond unlock];
 
-        if (!CVBufferGetAttachment(pix, kCVImageBufferColorPrimariesKey, NULL)) {
+        CFTypeRef cpAtt = CVBufferCopyAttachment(pix, kCVImageBufferColorPrimariesKey, NULL);
+        if (cpAtt) {
+            CFRelease(cpAtt);
+        } else {
             CVBufferSetAttachment(pix, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
         }
-        if (!CVBufferGetAttachment(pix, kCVImageBufferTransferFunctionKey, NULL)) {
+        CFTypeRef tfAtt = CVBufferCopyAttachment(pix, kCVImageBufferTransferFunctionKey, NULL);
+        if (tfAtt) {
+            CFRelease(tfAtt);
+        } else {
             CVBufferSetAttachment(pix, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
         }
 

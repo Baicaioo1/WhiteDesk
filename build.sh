@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="${VERSION:-1.1.1}"
+VERSION="${VERSION:-1.2.0}"
 
 if [ ! -f rsrc_windows_amd64.syso ] || [ ! -f assets/AppIcon.icns ] || [ ! -f assets/icon.png ] || [ scripts/gen_icon.py -nt rsrc_windows_amd64.syso ] || [ scripts/gen_icon.py -nt assets/AppIcon.icns ] || [ scripts/gen_icon.py -nt assets/icon.png ]; then
     python3 scripts/gen_icon.py
@@ -13,7 +13,7 @@ mkdir -p dist
 rm -f dist/landesk.exe
 
 # 1. Windows x64 single-file executable
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w" -o dist/WhiteDesk.exe .
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w -X landesk/internal/config.AppVersion=${VERSION}" -o dist/WhiteDesk.exe .
 echo "built dist/WhiteDesk.exe"
 
 # 2. macOS Universal (.app bundle + .dmg + .zip for Apple Silicon arm64 + Intel x86_64)
@@ -23,9 +23,9 @@ if [ "$(uname -s)" = "Darwin" ]; then
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
     MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-        go build -trimpath -ldflags "-s -w" -o "$APP/Contents/MacOS/WhiteDesk_arm64" .
+        go build -trimpath -ldflags "-s -w -X landesk/internal/config.AppVersion=${VERSION}" -o "$APP/Contents/MacOS/WhiteDesk_arm64" .
     MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
-        go build -trimpath -ldflags "-s -w" -o "$APP/Contents/MacOS/WhiteDesk_amd64" .
+        go build -trimpath -ldflags "-s -w -X landesk/internal/config.AppVersion=${VERSION}" -o "$APP/Contents/MacOS/WhiteDesk_amd64" .
 
     lipo -create -output "$APP/Contents/MacOS/WhiteDesk" \
         "$APP/Contents/MacOS/WhiteDesk_arm64" \
@@ -68,9 +68,16 @@ if [ "$(uname -s)" = "Darwin" ]; then
 </plist>
 PLIST
 
-    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}')
+    SIGN_ID="${CODESIGN_IDENTITY:-}"
+    if [ -z "$SIGN_ID" ]; then
+        SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application|Apple Development|WhiteDesk Code Signing/ {print $2; exit}')
+    fi
     if [ -n "$SIGN_ID" ]; then
-        codesign --force --deep --sign "$SIGN_ID" "$APP" >/dev/null 2>&1 || codesign --force --deep --identifier com.whitedesk.app --sign - "$APP" >/dev/null 2>&1 || true
+        echo "codesigning with identity: $SIGN_ID"
+        codesign --force --deep --sign "$SIGN_ID" "$APP" || {
+            echo "warning: identity signing failed, falling back to ad-hoc signature" >&2
+            codesign --force --deep --identifier com.whitedesk.app --sign - "$APP"
+        }
     else
         codesign --force --deep --identifier com.whitedesk.app --sign - "$APP" >/dev/null 2>&1 || true
     fi

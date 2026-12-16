@@ -20,22 +20,27 @@ const DefaultPort = 7890
 
 // Config holds persistent settings shared between the UI and SYSTEM service.
 type Config struct {
-	DeviceID        string      `json:"deviceId,omitempty"`
-	DeviceName      string      `json:"deviceName,omitempty"`
-	Password        string      `json:"password"`
-	Port            int         `json:"port"`
-	InboxDir        string      `json:"inboxDir"`
-	HostEnabled     bool        `json:"hostEnabled"`
-	AutoFileLimitMB int         `json:"autoFileLimitMB"` // clipboard files above this need confirmation
-	Mode            int         `json:"mode"`
-	FPS             int         `json:"fps"`
-	StreamVer       int         `json:"streamVer,omitempty"`
-	LastHost        string      `json:"lastHost"`
-	LastPassword    string      `json:"lastPassword"`
-	SavedPeers      []SavedPeer `json:"savedPeers,omitempty"`
-	MacCmdMode      int         `json:"macCmdMode,omitempty"`  // 0=Auto(Win->Ctrl,Mac->Cmd), 1=Ctrl, 2=Win/Cmd
-	WinCtrlMode     int         `json:"winCtrlMode,omitempty"` // 0=Auto(Mac->Cmd,Win->Ctrl), 1=Always Ctrl
-	MacPermAsked    bool        `json:"macPermAsked,omitempty"`
+	DeviceID               string      `json:"deviceId,omitempty"`
+	DeviceName             string      `json:"deviceName,omitempty"`
+	Password               string      `json:"password"`
+	Port                   int         `json:"port"`
+	InboxDir               string      `json:"inboxDir"`
+	HostEnabled            bool        `json:"hostEnabled"`
+	AutoFileLimitMB        int         `json:"autoFileLimitMB"` // clipboard files above this need confirmation
+	Mode                   int         `json:"mode"`
+	FPS                    int         `json:"fps"`
+	StreamVer              int         `json:"streamVer,omitempty"`
+	LastHost               string      `json:"lastHost"`
+	LastPassword           string      `json:"lastPassword"`
+	SavedPeers             []SavedPeer `json:"savedPeers,omitempty"`
+	MacCmdMode             int         `json:"macCmdMode,omitempty"`  // 0=Auto(Win->Ctrl,Mac->Cmd), 1=Ctrl, 2=Win/Cmd
+	WinCtrlMode            int         `json:"winCtrlMode,omitempty"` // 0=Auto(Mac->Cmd,Win->Ctrl), 1=Always Ctrl
+	MacPermAsked           bool        `json:"macPermAsked,omitempty"`
+	MacPermEverGranted     bool        `json:"macPermEverGranted,omitempty"`
+	MacLastBinHash         string      `json:"macLastBinHash,omitempty"`
+	MacUpgradeNotifiedHash string      `json:"macUpgradeNotifiedHash,omitempty"`
+	AutoCheckUpdate        *bool       `json:"autoCheckUpdate,omitempty"`      // nil defaults to true
+	SuppressUpdatePrompt   bool        `json:"suppressUpdatePrompt,omitempty"` // silences automatic startup popups
 
 	path string
 }
@@ -207,6 +212,13 @@ func Load() *Config {
 			if (c.InboxDir == "" || isSystemProfile(c.InboxDir)) && uc.InboxDir != "" && !isSystemProfile(uc.InboxDir) {
 				c.InboxDir = uc.InboxDir
 			}
+			if c.AutoCheckUpdate == nil && uc.AutoCheckUpdate != nil {
+				v := *uc.AutoCheckUpdate
+				c.AutoCheckUpdate = &v
+			}
+			if !c.SuppressUpdatePrompt && uc.SuppressUpdatePrompt {
+				c.SuppressUpdatePrompt = true
+			}
 		}
 	}
 
@@ -284,6 +296,20 @@ func (c *Config) EffectiveDeviceName(fallbackHost string) string {
 		return fallbackHost
 	}
 	return "WhiteDesk-PC"
+}
+
+// AutoCheckUpdateEnabled reports whether automatic startup update checks are enabled (defaults to true).
+func (c *Config) AutoCheckUpdateEnabled() bool {
+	if c.AutoCheckUpdate == nil {
+		return true
+	}
+	return *c.AutoCheckUpdate
+}
+
+// SetAutoCheckUpdate updates the persistent automatic update check setting.
+func (c *Config) SetAutoCheckUpdate(enabled bool) {
+	v := enabled
+	c.AutoCheckUpdate = &v
 }
 
 func samePeerIdentity(p SavedPeer, deviceID, normAddr, hostOnly, name string) bool {

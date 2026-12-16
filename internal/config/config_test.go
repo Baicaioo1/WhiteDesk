@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestRememberAndLookupMultiplePeers(t *testing.T) {
 	cfg := &Config{}
@@ -36,5 +39,44 @@ func TestRememberAndLookupMultiplePeers(t *testing.T) {
 	}
 	if cfg.SavedPeers[0].Name != "Office-PC" {
 		t.Fatalf("expected preserved peer name Office-PC, got %q", cfg.SavedPeers[0].Name)
+	}
+}
+
+func TestAutoCheckUpdateDefaultsAndRoundTrip(t *testing.T) {
+	var cfg Config
+	if !cfg.AutoCheckUpdateEnabled() {
+		t.Fatal("AutoCheckUpdateEnabled() = false when nil, want true")
+	}
+
+	cfg.SetAutoCheckUpdate(false)
+	if cfg.AutoCheckUpdateEnabled() {
+		t.Fatal("AutoCheckUpdateEnabled() = true after SetAutoCheckUpdate(false)")
+	}
+	cfg.SuppressUpdatePrompt = true
+	cfg.MacPermEverGranted = true
+	cfg.MacLastBinHash = "abc123"
+	cfg.MacUpgradeNotifiedHash = "def456"
+
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	var got Config
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	if got.AutoCheckUpdateEnabled() {
+		t.Fatal("round-tripped AutoCheckUpdateEnabled() = true, want false")
+	}
+	if !got.SuppressUpdatePrompt {
+		t.Fatal("round-tripped SuppressUpdatePrompt = false, want true")
+	}
+	if !got.MacPermEverGranted || got.MacLastBinHash != "abc123" || got.MacUpgradeNotifiedHash != "def456" {
+		t.Fatalf("mac permission fields lost on round-trip: %+v", got)
+	}
+
+	got.SetAutoCheckUpdate(true)
+	if !got.AutoCheckUpdateEnabled() {
+		t.Fatal("AutoCheckUpdateEnabled() = false after SetAutoCheckUpdate(true)")
 	}
 }

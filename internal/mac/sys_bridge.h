@@ -6,6 +6,7 @@
 
 int  wd_mac_has_input_permission(void);
 void wd_mac_request_input_permission(void);
+void wd_mac_open_input_settings(void);
 
 void wd_mac_mouse_move(double gx, double gy);
 void wd_mac_mouse_button(int btn, int down);

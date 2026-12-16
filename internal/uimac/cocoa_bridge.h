@@ -28,6 +28,7 @@ void wd_ui_hide_launcher(void);
 void wd_ui_quit(void);
 
 void wd_ui_set_tray_status(const char *status_text, int host_on, int auto_on);
+void wd_ui_set_update_menu_state(int auto_check, int suppress_prompt);
 void wd_ui_set_pw_field(const char *pw);
 void wd_ui_set_addr_field(const char *addr);
 void wd_ui_set_conn_pw_field(const char *pw);
@@ -41,9 +42,14 @@ void wd_canvas_draw_text(const char *text, double x, double y, double w, double 
 void wd_ui_alert(const char *title, const char *message, int is_error);
 int  wd_ui_confirm(const char *title, const char *message);
 int  wd_ui_choice(const char *title, const char *message, const char *btn1, const char *btn2);
+int  wd_ui_choice3(const char *title, const char *message, const char *btn1, const char *btn2, const char *btn3);
+int  wd_ui_update_dialog(const char *title, const char *subtitle, const char *notes,
+                         const char *primary_btn, const char *secondary_btn,
+                         int *io_auto_check, int *io_suppress_prompt);
 int  wd_ui_prompt_text(const char *title, const char *message, const char *initial, char **out_text);
 int  wd_ui_popup_menu(const char *items_spec);
 void wd_ui_open_folder(const char *path);
+void wd_ui_open_url(const char *url);
 
 // ---- Remote Viewer Window ----
 int   wd_viewer_create(int viewer_id, const char *title, int remote_w, int remote_h,
@@ -69,7 +75,7 @@ extern void goLauncherOnPwChanged(char *new_pw);
 extern void goLauncherOnAddrChanged(char *new_addr);
 extern void goLauncherOnConnPwManualEdit(void);
 extern void goLauncherOnSubmitConnect(char *addr, char *pw);
-extern void goLauncherOnTrayAction(int action); // 1=toggleHost, 2=toggleAuto, 3=openInbox, 4=windowActivated
+extern void goLauncherOnTrayAction(int action); // 1=toggleHost, 2=toggleAuto, 3=openInbox, 4=windowActivated, 5=checkUpdate, 6=toggleAutoUpdate, 7=toggleSuppressUpdate
 extern void goLauncherOnQuitApp(void);
 
 extern void goViewerOnMouseMove(int viewer_id, int view_x, int view_y, int view_w, int view_h);

@@ -19,6 +19,7 @@ import (
 	"landesk/internal/discovery"
 	"landesk/internal/host"
 	"landesk/internal/proto"
+	"landesk/internal/updater"
 	"landesk/internal/viewer"
 	"landesk/internal/win"
 )
@@ -40,6 +41,7 @@ const (
 	wmTrayIcon    = win.WM_APP + 14
 	wmTrayRestore = win.WM_APP + 15
 	wmPeerExited  = win.WM_APP + 16
+	wmUpdateReady = win.WM_APP + 17
 
 	timerDaemonSync = 10
 )
@@ -67,6 +69,7 @@ const (
 	hitConnect
 	hitQuit
 	hitRenameSelf
+	hitCheckUpdate
 	hitHostRowBase // + index in visible list
 )
 
@@ -137,6 +140,13 @@ type launcher struct {
 	autoPwForAddr      string
 	suppressEditChange bool
 	exitedPeerLabel    string
+	checkingUpdate     bool
+	availUpdate        *updater.ReleaseInfo
+	pendUpdateInfo     *updater.ReleaseInfo
+	pendUpdateHas      bool
+	pendUpdateErr      error
+	pendUpdateManual   bool
+	updateDialogOpen   bool
 }
 
 func (l *launcher) s(v int) int          { return v * l.dpi / 96 }
@@ -205,6 +215,7 @@ func newLauncher(cfg *config.Config, startInTray bool) *launcher {
 		go l.autoUpgradeServiceBinary()
 	}
 	go l.discoveryLoop()
+	go l.startAutoUpdateCheck()
 	return l
 }
 
@@ -299,6 +310,9 @@ func (l *launcher) rc(x, y, w, h int) lRect {
 }
 
 func (l *launcher) hitTest(px, py int) int {
+	if l.rc(114, 61, 134, 23).contains(px, py) {
+		return hitCheckUpdate
+	}
 	if l.rc(330, 61, 250, 24).contains(px, py) {
 		return hitRenameSelf
 	}
@@ -376,6 +390,8 @@ func (l *launcher) paint(hwnd uintptr) {
 	ctrls := append([]string(nil), l.controllers...)
 	peers := append([]PeerRow(nil), l.peers...)
 	logs := append([]string(nil), l.logs...)
+	checkingUpd := l.checkingUpdate
+	availUpd := l.availUpdate
 	l.mu.Unlock()
 	if l.daemonActive {
 		if l.daemonClients > nClients {
@@ -411,8 +427,28 @@ func (l *launcher) paint(hwnd uintptr) {
 	cv.FillCircle(l.sf(400), l.sf(34), l.sf(4.2), badgeDot)
 	l.drawText(badgeText, l.fCaption, badgeFg, 410, 20, 164, 28, win.DT_LEFT|win.DT_VCENTER|win.DT_SINGLELINE|win.DT_END_ELLIPSIS)
 
-	// 2. Section 1: Host Settings Card + Editable Self Device Name Pill
-	l.drawText("本机共享设置", l.fSection, ColTextSecond, 26, 66, 150, 18, win.DT_LEFT|win.DT_VCENTER|win.DT_SINGLELINE)
+	// 2. Section 1: Host Settings Card + Check Update Pill + Editable Self Device Name Pill
+	l.drawText("本机共享设置", l.fSection, ColTextSecond, 26, 66, 82, 18, win.DT_LEFT|win.DT_VCENTER|win.DT_SINGLELINE)
+
+	updBg, updBorder, updFg := ColCard, ColSeparator, ColTextSecond
+	updLabel := fmt.Sprintf("检查更新 · v%s", config.AppVersion)
+	if availUpd != nil {
+		updBg = ColBlueSoft
+		updBorder = HexA(0x007AFF, 120)
+		updFg = ColBlue
+		updLabel = fmt.Sprintf("● 有新版 v%s", availUpd.Version)
+	} else if checkingUpd {
+		updBg = ColBlueSoft
+		updFg = ColBlue
+		updLabel = "正在检查更新…"
+	} else if l.hoverHit == hitCheckUpdate {
+		updBg = ColBlueSoft
+		updFg = ColBlue
+	}
+	cv.FillRoundRect(l.sf(114), l.sf(61), l.sf(134), l.sf(23), l.sf(11.5), updBg)
+	cv.StrokeRoundRect(l.sf(114), l.sf(61), l.sf(134), l.sf(23), l.sf(11.5), max(1.0, 0.8*sc), updBorder)
+	l.drawText(updLabel, l.fCaption, updFg, 114, 61, 134, 23, win.DT_CENTER|win.DT_VCENTER|win.DT_SINGLELINE|win.DT_END_ELLIPSIS)
+
 	nameBg := ColCard
 	nameFg := ColTextSecond
 	if l.hoverHit == hitRenameSelf {
@@ -795,6 +831,9 @@ func (l *launcher) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, bo
 			win.MessageBox(parent, fmt.Sprintf("设备「%s」已退出远程。", label), AppName+" — 该设备已退出远程", win.MB_ICONINFO|win.MB_TOPMOST|win.MB_SETFOREGROUND)
 		}
 		return 0, true
+	case wmUpdateReady:
+		l.handleUpdateReady()
+		return 0, true
 	case win.WM_CLOSE:
 		// Closing the window hides LanDesk to the system tray (status bar) instead
 		// of terminating it, matching NetEase UU Remote / modern background utilities.
@@ -873,11 +912,14 @@ func (l *launcher) restoreFromTray() {
 
 func (l *launcher) showTrayPopup() {
 	const (
-		cmdShow    = 1
-		cmdToggleH = 2
-		cmdToggleA = 3
-		cmdQuitUI  = 4
-		cmdQuitAll = 5
+		cmdShow           = 1
+		cmdToggleH        = 2
+		cmdToggleA        = 3
+		cmdQuitUI         = 4
+		cmdQuitAll        = 5
+		cmdCheckUpdate    = 6
+		cmdToggleAutoUpd  = 7
+		cmdToggleSuppress = 8
 	)
 	hostOn := l.isHostActive()
 	items := []win.TrayMenuItem{
@@ -885,6 +927,10 @@ func (l *launcher) showTrayPopup() {
 		{Separator: true},
 		{ID: cmdToggleH, Text: "允许远程控制本机", Checked: hostOn},
 		{ID: cmdToggleA, Text: "开机自动启动（系统级守护）", Checked: l.autoOn},
+		{Separator: true},
+		{ID: cmdCheckUpdate, Text: "检查更新…"},
+		{ID: cmdToggleAutoUpd, Text: "启动时自动检查更新", Checked: l.cfg.AutoCheckUpdateEnabled()},
+		{ID: cmdToggleSuppress, Text: "不提示更新", Checked: l.cfg.SuppressUpdatePrompt},
 		{Separator: true},
 	}
 	if l.daemonActive {
@@ -907,6 +953,25 @@ func (l *launcher) showTrayPopup() {
 		}
 	case cmdToggleA:
 		l.toggleAutostart()
+	case cmdCheckUpdate:
+		l.checkForUpdates(true)
+	case cmdToggleAutoUpd:
+		next := !l.cfg.AutoCheckUpdateEnabled()
+		l.cfg.SetAutoCheckUpdate(next)
+		_ = l.cfg.Save()
+		if next {
+			l.log("已开启启动时自动检查更新")
+		} else {
+			l.log("已关闭启动时自动检查更新")
+		}
+	case cmdToggleSuppress:
+		l.cfg.SuppressUpdatePrompt = !l.cfg.SuppressUpdatePrompt
+		_ = l.cfg.Save()
+		if l.cfg.SuppressUpdatePrompt {
+			l.log("已开启“不提示更新”（仍可点击检查更新手动查看）")
+		} else {
+			l.log("已恢复新版本更新弹窗提示")
+		}
 	case cmdQuitUI:
 		l.quit(false)
 	case cmdQuitAll:
@@ -1018,6 +1083,8 @@ func (l *launcher) activateHit(h int) {
 		l.hideToTray()
 	case h == hitRenameSelf:
 		l.promptRenameSelf()
+	case h == hitCheckUpdate:
+		l.checkForUpdates(true)
 	case h >= hitHostRowBase:
 		idx := h - hitHostRowBase
 		l.mu.Lock()
@@ -1059,6 +1126,138 @@ func (l *launcher) promptRenameSelf() {
 	}
 	l.log("本机显示名称已更新为「%s」", eff)
 	l.redraw()
+}
+
+func (l *launcher) startAutoUpdateCheck() {
+	time.Sleep(2500 * time.Millisecond)
+	if !l.cfg.AutoCheckUpdateEnabled() || l.cfg.SuppressUpdatePrompt {
+		return
+	}
+	l.checkForUpdates(false)
+}
+
+func (l *launcher) checkForUpdates(manual bool) {
+	l.mu.Lock()
+	if l.checkingUpdate {
+		l.mu.Unlock()
+		return
+	}
+	l.checkingUpdate = true
+	l.mu.Unlock()
+	win.PostMessage(l.hwnd, wmHosts, 0, 0)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		info, hasUpdate, err := updater.CheckLatest(ctx, config.AppVersion)
+		cancel()
+
+		l.mu.Lock()
+		l.checkingUpdate = false
+		if err == nil && info != nil {
+			if hasUpdate {
+				l.availUpdate = info
+			} else {
+				l.availUpdate = nil
+			}
+		}
+		l.pendUpdateInfo = info
+		l.pendUpdateHas = hasUpdate
+		l.pendUpdateErr = err
+		l.pendUpdateManual = manual
+		l.mu.Unlock()
+		win.PostMessage(l.hwnd, wmUpdateReady, 0, 0)
+	}()
+}
+
+func (l *launcher) handleUpdateReady() {
+	l.mu.Lock()
+	info := l.pendUpdateInfo
+	hasUpdate := l.pendUpdateHas
+	err := l.pendUpdateErr
+	manual := l.pendUpdateManual
+	busy := l.updateDialogOpen
+	l.pendUpdateInfo = nil
+	l.pendUpdateErr = nil
+	l.mu.Unlock()
+
+	l.redraw()
+
+	parent := l.hwnd
+	if l.inTray {
+		parent = 0
+	}
+
+	if err != nil {
+		if manual {
+			l.log("检查更新失败：%v", err)
+			win.MessageBox(parent, "无法连接到 GitHub 获取最新版本信息："+err.Error()+"\n\n请检查网络或代理设置后重试。", AppName+" — 检查更新失败", win.MB_ICONERROR)
+		}
+		return
+	}
+	if info == nil {
+		return
+	}
+	if !hasUpdate {
+		if !manual || busy {
+			return
+		}
+		l.log("当前已是最新版本 v%s", config.AppVersion)
+		l.showUpdateDialog(parent, info, false)
+		return
+	}
+
+	l.log("发现新版本 v%s（当前 v%s）", info.Version, config.AppVersion)
+	if (!manual && l.cfg.SuppressUpdatePrompt) || busy {
+		return
+	}
+	l.showUpdateDialog(parent, info, true)
+}
+
+func (l *launcher) showUpdateDialog(parent uintptr, info *updater.ReleaseInfo, hasUpdate bool) {
+	l.updateDialogOpen = true
+	defer func() { l.updateDialogOpen = false }()
+
+	prevAuto := l.cfg.AutoCheckUpdateEnabled()
+	prevSupp := l.cfg.SuppressUpdatePrompt
+
+	opts := win.UpdateDialogOptions{
+		Title:          AppName + " — 检查更新",
+		Heading:        "当前已是最新版本",
+		Subtitle:       fmt.Sprintf("当前版本：v%s（GitHub 最新：%s）", config.AppVersion, info.TagName),
+		Notes:          info.Notes,
+		SecondaryBtn:   "关闭",
+		AutoCheck:      prevAuto,
+		SuppressPrompt: prevSupp,
+	}
+	if hasUpdate {
+		opts.Heading = fmt.Sprintf("发现新版本 v%s", info.Version)
+		pub := ""
+		if info.PublishedAt != "" {
+			pub = " · 发布于 " + info.PublishedAt
+		}
+		opts.Subtitle = fmt.Sprintf("当前版本 v%s  →  最新版本 v%s%s", config.AppVersion, info.Version, pub)
+		opts.PrimaryBtn = "前往下载更新"
+		opts.SecondaryBtn = "稍后再说"
+	}
+
+	res := win.ShowUpdateDialog(parent, opts)
+	if res.AutoCheck != prevAuto || res.SuppressPrompt != prevSupp {
+		l.cfg.SetAutoCheckUpdate(res.AutoCheck)
+		l.cfg.SuppressUpdatePrompt = res.SuppressPrompt
+		_ = l.cfg.Save()
+		l.log("已更新检查设置：启动自动检查=%v，不提示更新=%v", res.AutoCheck, res.SuppressPrompt)
+	}
+	if res.PrimaryClicked {
+		target := info.DownloadURL
+		if !updater.SafeHTTPURL(target) {
+			target = info.ReleaseURL
+		}
+		if !updater.SafeHTTPURL(target) {
+			target = updater.ReleasesPageURL
+		}
+		_ = win.ShellExecute(parent, "open", target, "", win.SW_SHOWNORMAL)
+		l.log("已在浏览器打开 v%s 下载页面", info.Version)
+	}
 }
 
 func (l *launcher) showPeerContextMenu(idx int) {

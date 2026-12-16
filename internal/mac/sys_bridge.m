@@ -20,6 +20,15 @@ int wd_mac_has_input_permission(void) {
     return AXIsProcessTrusted() ? 1 : 0;
 }
 
+void wd_mac_open_input_settings(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+        if (url) {
+            [[NSWorkspace sharedWorkspace] openURL:url];
+        }
+    });
+}
+
 void wd_mac_request_input_permission(void) {
     __block Boolean trusted = false;
     wd_run_on_main_sync(^{

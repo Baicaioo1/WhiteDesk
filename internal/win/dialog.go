@@ -3,6 +3,7 @@
 package win
 
 import (
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -132,4 +133,215 @@ func PromptText(owner uintptr, title, label, initial string) (string, bool) {
 	}
 	DestroyWindow(dlg)
 	return st.result, st.ok
+}
+
+// UpdateDialogOptions configures the Windows update changelog modal dialog.
+type UpdateDialogOptions struct {
+	Title          string
+	Heading        string
+	Subtitle       string
+	Notes          string
+	PrimaryBtn     string
+	SecondaryBtn   string
+	AutoCheck      bool
+	SuppressPrompt bool
+}
+
+// UpdateDialogResult reports the user's button action and checkbox selections.
+type UpdateDialogResult struct {
+	PrimaryClicked bool
+	AutoCheck      bool
+	SuppressPrompt bool
+}
+
+var (
+	updDlgOnce sync.Once
+	updDlgCur  *updState
+)
+
+type updState struct {
+	hwnd    uintptr
+	notes   uintptr
+	chkAuto uintptr
+	chkSupp uintptr
+	whiteBr uintptr
+	done    bool
+	hasPrim bool
+	res     UpdateDialogResult
+}
+
+var updWndProc = syscall.NewCallback(func(hwnd, msg, w, l uintptr) uintptr {
+	st := updDlgCur
+	switch uint32(msg) {
+	case WM_CTLCOLORSTATIC:
+		if st != nil && l == st.notes && st.whiteBr != 0 {
+			SetEditColors(w, 29, 29, 31, 255, 255, 255)
+			return st.whiteBr
+		}
+	case WM_COMMAND:
+		id := int(LoWord(w))
+		if (id == 1 || id == 2) && st != nil {
+			st.res.AutoCheck = SendMessage(st.chkAuto, 0x00F0 /*BM_GETCHECK*/, 0, 0) == 1
+			st.res.SuppressPrompt = SendMessage(st.chkSupp, 0x00F0 /*BM_GETCHECK*/, 0, 0) == 1
+			st.res.PrimaryClicked = id == 1 && st.hasPrim
+			st.done = true
+			return 0
+		}
+	case WM_CLOSE:
+		if st != nil {
+			st.res.AutoCheck = SendMessage(st.chkAuto, 0x00F0 /*BM_GETCHECK*/, 0, 0) == 1
+			st.res.SuppressPrompt = SendMessage(st.chkSupp, 0x00F0 /*BM_GETCHECK*/, 0, 0) == 1
+			st.res.PrimaryClicked = false
+			st.done = true
+		}
+		return 0
+	}
+	return DefWindowProc(hwnd, uint32(msg), w, l)
+})
+
+// ShowUpdateDialog displays a modal scrollable changelog dialog with options to
+// toggle automatic update checks and silence update notifications.
+func ShowUpdateDialog(owner uintptr, opts UpdateDialogOptions) UpdateDialogResult {
+	const cls = "WhiteDeskUpdateDlg"
+	updDlgOnce.Do(func() {
+		RegisterClass(cls, updWndProc, LoadCursor(IDC_ARROW), COLOR_BTNFACE+1)
+	})
+
+	dpi := 96
+	if owner != 0 {
+		dpi = DpiForWindow(owner)
+	}
+	s := func(v int) int { return v * dpi / 96 }
+
+	style := uintptr(WS_CAPTION | WS_SYSMENU | WS_POPUP)
+	rc := RECT{Right: int32(s(460)), Bottom: int32(s(388))}
+	AdjustWindowRect(&rc, style)
+	w, h := int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
+
+	var x, y int
+	if owner != 0 {
+		or := WindowRect(owner)
+		x = int(or.Left) + (int(or.Right-or.Left)-w)/2
+		y = int(or.Top) + (int(or.Bottom-or.Top)-h)/2
+	} else {
+		_, work := MonitorRectForWindow(0)
+		x = int(work.Left) + (int(work.Right-work.Left)-w)/2
+		y = int(work.Top) + (int(work.Bottom-work.Top)-h)/2
+	}
+
+	st := &updState{
+		hasPrim: opts.PrimaryBtn != "",
+		res: UpdateDialogResult{
+			AutoCheck:      opts.AutoCheck,
+			SuppressPrompt: opts.SuppressPrompt,
+		},
+	}
+	updDlgCur = st
+	defer func() { updDlgCur = nil }()
+
+	title := opts.Title
+	if title == "" {
+		title = "WhiteDesk — 检查更新"
+	}
+	dlg := CreateWindow(WS_EX_CONTROLPARENT, cls, title, style, x, y, w, h, owner, 0)
+	if dlg == 0 {
+		return st.res
+	}
+	st.hwnd = dlg
+	st.whiteBr = CreateSolidBrush(255, 255, 255)
+	defer func() {
+		if st.whiteBr != 0 {
+			pDeleteObject.Call(st.whiteBr)
+		}
+	}()
+	ApplyAppIcon(dlg)
+	StyleModernWindow(dlg)
+
+	fHead := CreateUIFont("Microsoft YaHei UI", 11, true, dpi)
+	fBold := CreateUIFont("Microsoft YaHei UI", 9, true, dpi)
+	fBody := CreateUIFont("Microsoft YaHei UI", 9, false, dpi)
+	defer pDeleteObject.Call(fHead)
+	defer pDeleteObject.Call(fBold)
+	defer pDeleteObject.Call(fBody)
+
+	hCtrl := CreateWindow(0, "STATIC", opts.Heading, WS_CHILD|WS_VISIBLE, s(18), s(14), s(424), s(24), dlg, 0)
+	SendMessage(hCtrl, WM_SETFONT, fHead, 1)
+
+	subCtrl := CreateWindow(0, "STATIC", opts.Subtitle, WS_CHILD|WS_VISIBLE, s(18), s(42), s(424), s(20), dlg, 0)
+	SendMessage(subCtrl, WM_SETFONT, fBody, 1)
+
+	lblCtrl := CreateWindow(0, "STATIC", "本次更新内容：", WS_CHILD|WS_VISIBLE, s(18), s(70), s(240), s(18), dlg, 0)
+	SendMessage(lblCtrl, WM_SETFONT, fBold, 1)
+
+	notesRN := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(opts.Notes, "\r\n", "\n"), "\r", "\n"), "\n", "\r\n")
+	st.notes = CreateWindow(WS_EX_CLIENTEDGE, "EDIT", notesRN,
+		WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|0x0004 /*ES_MULTILINE*/ |0x0040 /*ES_AUTOVSCROLL*/ |0x0800, /*ES_READONLY*/
+		s(18), s(94), s(424), s(198), dlg, 101)
+	SendMessage(st.notes, WM_SETFONT, fBody, 1)
+
+	st.chkAuto = CreateWindow(0, "BUTTON", "启动时自动检查更新",
+		WS_CHILD|WS_VISIBLE|WS_TABSTOP|0x0003, /*BS_AUTOCHECKBOX*/
+		s(18), s(304), s(190), s(22), dlg, 102)
+	SendMessage(st.chkAuto, WM_SETFONT, fBody, 1)
+	if opts.AutoCheck {
+		SendMessage(st.chkAuto, 0x00F1 /*BM_SETCHECK*/, 1, 0)
+	}
+
+	st.chkSupp = CreateWindow(0, "BUTTON", "不提示更新",
+		WS_CHILD|WS_VISIBLE|WS_TABSTOP|0x0003, /*BS_AUTOCHECKBOX*/
+		s(216), s(304), s(140), s(22), dlg, 103)
+	SendMessage(st.chkSupp, WM_SETFONT, fBody, 1)
+	if opts.SuppressPrompt {
+		SendMessage(st.chkSupp, 0x00F1 /*BM_SETCHECK*/, 1, 0)
+	}
+
+	secText := opts.SecondaryBtn
+	if secText == "" {
+		secText = "关闭"
+	}
+	var defBtn uintptr
+	if st.hasPrim {
+		btnPrim := CreateWindow(0, "BUTTON", opts.PrimaryBtn, WS_CHILD|WS_VISIBLE|WS_TABSTOP|0x0001, /*BS_DEFPUSHBUTTON*/
+			s(214), s(338), s(118), s(32), dlg, 1)
+		SendMessage(btnPrim, WM_SETFONT, fBody, 1)
+		btnSec := CreateWindow(0, "BUTTON", secText, WS_CHILD|WS_VISIBLE|WS_TABSTOP,
+			s(340), s(338), s(102), s(32), dlg, 2)
+		SendMessage(btnSec, WM_SETFONT, fBody, 1)
+		defBtn = btnPrim
+	} else {
+		btnSec := CreateWindow(0, "BUTTON", secText, WS_CHILD|WS_VISIBLE|WS_TABSTOP|0x0001, /*BS_DEFPUSHBUTTON*/
+			s(340), s(338), s(102), s(32), dlg, 2)
+		SendMessage(btnSec, WM_SETFONT, fBody, 1)
+		defBtn = btnSec
+	}
+
+	if owner != 0 {
+		EnableWindow(owner, false)
+	}
+	ShowWindow(dlg, SW_SHOWNORMAL)
+	UpdateWindow(dlg)
+	SetForegroundWindow(dlg)
+	if defBtn != 0 {
+		pSetFocus.Call(defBtn)
+	}
+
+	var m MSG
+	for !st.done {
+		r, _, _ := pGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(r) <= 0 {
+			PostQuitMessage(0)
+			break
+		}
+		if r2, _, _ := pIsDialogMessageW.Call(dlg, uintptr(unsafe.Pointer(&m))); r2 == 0 {
+			pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}
+
+	if owner != 0 {
+		EnableWindow(owner, true)
+		SetForegroundWindow(owner)
+	}
+	DestroyWindow(dlg)
+	return st.res
 }

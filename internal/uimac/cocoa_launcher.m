@@ -58,6 +58,10 @@ static NSImage *wd_image_from_bgra(const uint8_t *bgra, int px, NSSize logicalSi
 @property (nonatomic, strong) NSMenuItem        *trayStatusItem;
 @property (nonatomic, strong) NSMenuItem        *trayHostToggleItem;
 @property (nonatomic, strong) NSMenuItem        *trayAutoToggleItem;
+@property (nonatomic, strong) NSMenuItem        *appAutoUpdateItem;
+@property (nonatomic, strong) NSMenuItem        *appSuppressUpdateItem;
+@property (nonatomic, strong) NSMenuItem        *trayAutoUpdateItem;
+@property (nonatomic, strong) NSMenuItem        *traySuppressUpdateItem;
 
 @property (nonatomic, strong) NSTextField       *pwField;
 @property (nonatomic, strong) NSTextField       *addrInput;
@@ -71,6 +75,8 @@ static NSImage *wd_image_from_bgra(const uint8_t *bgra, int px, NSSize logicalSi
 @end
 
 static WDLauncherController *g_launcher = nil;
+static int g_cached_auto_check = 1;
+static int g_cached_suppress_prompt = 0;
 
 @implementation WDCanvasView
 
@@ -279,6 +285,18 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
     NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"WhiteDesk"];
     [appMenu addItemWithTitle:@"打开 WhiteDesk 主界面" action:@selector(onShowMainWindow:) keyEquivalent:@"0"];
     [appMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *appCheckUpd = [[NSMenuItem alloc] initWithTitle:@"检查更新…" action:@selector(onCheckUpdates:) keyEquivalent:@""];
+    appCheckUpd.target = self;
+    [appMenu addItem:appCheckUpd];
+    self.appAutoUpdateItem = [[NSMenuItem alloc] initWithTitle:@"启动时自动检查更新" action:@selector(onToggleAutoCheckUpdate:) keyEquivalent:@""];
+    self.appAutoUpdateItem.target = self;
+    self.appAutoUpdateItem.state = g_cached_auto_check ? NSControlStateValueOn : NSControlStateValueOff;
+    [appMenu addItem:self.appAutoUpdateItem];
+    self.appSuppressUpdateItem = [[NSMenuItem alloc] initWithTitle:@"不提示更新" action:@selector(onToggleSuppressUpdatePrompt:) keyEquivalent:@""];
+    self.appSuppressUpdateItem.target = self;
+    self.appSuppressUpdateItem.state = g_cached_suppress_prompt ? NSControlStateValueOn : NSControlStateValueOff;
+    [appMenu addItem:self.appSuppressUpdateItem];
+    [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"隐藏窗口到状态栏" action:@selector(onHideToTray:) keyEquivalent:@"w"];
     [appMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"彻底退出 WhiteDesk"
@@ -341,6 +359,22 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
     NSMenuItem *inboxItem = [[NSMenuItem alloc] initWithTitle:@"打开默认接收文件夹" action:@selector(onTrayOpenInbox:) keyEquivalent:@""];
     inboxItem.target = self;
     [m addItem:inboxItem];
+
+    [m addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *trayCheckUpd = [[NSMenuItem alloc] initWithTitle:@"检查更新…" action:@selector(onCheckUpdates:) keyEquivalent:@""];
+    trayCheckUpd.target = self;
+    [m addItem:trayCheckUpd];
+
+    self.trayAutoUpdateItem = [[NSMenuItem alloc] initWithTitle:@"启动时自动检查更新" action:@selector(onToggleAutoCheckUpdate:) keyEquivalent:@""];
+    self.trayAutoUpdateItem.target = self;
+    self.trayAutoUpdateItem.state = g_cached_auto_check ? NSControlStateValueOn : NSControlStateValueOff;
+    [m addItem:self.trayAutoUpdateItem];
+
+    self.traySuppressUpdateItem = [[NSMenuItem alloc] initWithTitle:@"不提示更新" action:@selector(onToggleSuppressUpdatePrompt:) keyEquivalent:@""];
+    self.traySuppressUpdateItem.target = self;
+    self.traySuppressUpdateItem.state = g_cached_suppress_prompt ? NSControlStateValueOn : NSControlStateValueOff;
+    [m addItem:self.traySuppressUpdateItem];
 
     [m addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"彻底退出 WhiteDesk" action:@selector(onQuitClicked:) keyEquivalent:@""];
@@ -490,6 +524,9 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
 - (void)onTrayToggleHost:(id)sender { goLauncherOnTrayAction(1); }
 - (void)onTrayToggleAuto:(id)sender { goLauncherOnTrayAction(2); }
 - (void)onTrayOpenInbox:(id)sender  { goLauncherOnTrayAction(3); }
+- (void)onCheckUpdates:(id)sender               { goLauncherOnTrayAction(5); }
+- (void)onToggleAutoCheckUpdate:(id)sender      { goLauncherOnTrayAction(6); }
+- (void)onToggleSuppressUpdatePrompt:(id)sender { goLauncherOnTrayAction(7); }
 
 - (void)onQuitClicked:(id)sender {
     self.quitting = YES;
@@ -577,6 +614,20 @@ void wd_ui_set_tray_status(const char *status_text, int host_on, int auto_on) {
         if (g_launcher.statusItem && g_launcher.statusItem.button) {
             g_launcher.statusItem.button.toolTip = st;
         }
+    });
+}
+
+void wd_ui_set_update_menu_state(int auto_check, int suppress_prompt) {
+    g_cached_auto_check = auto_check ? 1 : 0;
+    g_cached_suppress_prompt = suppress_prompt ? 1 : 0;
+    NSControlStateValue autoSt = g_cached_auto_check ? NSControlStateValueOn : NSControlStateValueOff;
+    NSControlStateValue suppSt = g_cached_suppress_prompt ? NSControlStateValueOn : NSControlStateValueOff;
+    wd_main_async(^{
+        if (!g_launcher) return;
+        if (g_launcher.appAutoUpdateItem)      g_launcher.appAutoUpdateItem.state = autoSt;
+        if (g_launcher.trayAutoUpdateItem)     g_launcher.trayAutoUpdateItem.state = autoSt;
+        if (g_launcher.appSuppressUpdateItem)  g_launcher.appSuppressUpdateItem.state = suppSt;
+        if (g_launcher.traySuppressUpdateItem) g_launcher.traySuppressUpdateItem.state = suppSt;
     });
 }
 
@@ -677,6 +728,116 @@ int wd_ui_choice(const char *title, const char *message, const char *btn1, const
     return (resp == NSAlertFirstButtonReturn) ? 1 : 0;
 }
 
+int wd_ui_choice3(const char *title, const char *message, const char *btn1, const char *btn2, const char *btn3) {
+    NSString *t  = title   ? [NSString stringWithUTF8String:title]   : @"WhiteDesk";
+    NSString *m  = message ? [NSString stringWithUTF8String:message] : @"";
+    NSString *b1 = btn1    ? [NSString stringWithUTF8String:btn1]    : @"确定";
+    NSString *b2 = btn2    ? [NSString stringWithUTF8String:btn2]    : @"取消";
+    NSString *b3 = (btn3 && btn3[0]) ? [NSString stringWithUTF8String:btn3] : nil;
+    __block int chosen = 3;
+    dispatch_block_t blk = ^{
+        [NSApp activateIgnoringOtherApps:YES];
+        NSAlert *al = [[NSAlert alloc] init];
+        al.messageText = t;
+        al.informativeText = m;
+        [al addButtonWithTitle:b1];
+        [al addButtonWithTitle:b2];
+        if (b3) {
+            [al addButtonWithTitle:b3];
+        }
+        NSModalResponse resp = [al runModal];
+        if (resp == NSAlertFirstButtonReturn) chosen = 1;
+        else if (resp == NSAlertSecondButtonReturn) chosen = 2;
+        else chosen = 3;
+    };
+    if ([NSThread isMainThread]) blk();
+    else dispatch_sync(dispatch_get_main_queue(), blk);
+    return chosen;
+}
+
+int wd_ui_update_dialog(const char *title, const char *subtitle, const char *notes,
+                        const char *primary_btn, const char *secondary_btn,
+                        int *io_auto_check, int *io_suppress_prompt) {
+    NSString *t  = title    ? [NSString stringWithUTF8String:title]    : @"检查更新";
+    NSString *st = subtitle ? [NSString stringWithUTF8String:subtitle] : @"";
+    NSString *nt = notes    ? [NSString stringWithUTF8String:notes]    : @"";
+    NSString *pb = (primary_btn && primary_btn[0])     ? [NSString stringWithUTF8String:primary_btn]   : nil;
+    NSString *sb = (secondary_btn && secondary_btn[0]) ? [NSString stringWithUTF8String:secondary_btn] : @"关闭";
+    int initAuto = (io_auto_check && *io_auto_check) ? 1 : 0;
+    int initSupp = (io_suppress_prompt && *io_suppress_prompt) ? 1 : 0;
+
+    __block int clickedPrimary = 0;
+    __block int outAuto = initAuto;
+    __block int outSupp = initSupp;
+
+    dispatch_block_t blk = ^{
+        [NSApp activateIgnoringOtherApps:YES];
+        NSAlert *al = [[NSAlert alloc] init];
+        al.messageText = t;
+        al.informativeText = st;
+        if (pb) {
+            [al addButtonWithTitle:pb];
+        }
+        [al addButtonWithTitle:sb];
+
+        NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 440, 236)];
+
+        NSTextField *hdr = [NSTextField labelWithString:@"本次更新内容："];
+        hdr.frame = NSMakeRect(0, 214, 240, 18);
+        hdr.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightSemibold];
+        hdr.textColor = [NSColor labelColor];
+        [box addSubview:hdr];
+
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 40, 440, 168)];
+        scroll.hasVerticalScroller = YES;
+        scroll.hasHorizontalScroller = NO;
+        scroll.borderType = NSBezelBorder;
+
+        NSSize cs = scroll.contentSize;
+        NSTextView *tv = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, cs.width, cs.height)];
+        tv.minSize = NSMakeSize(0.0, cs.height);
+        tv.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+        tv.verticallyResizable = YES;
+        tv.horizontallyResizable = NO;
+        tv.autoresizingMask = NSViewWidthSizable;
+        tv.textContainer.containerSize = NSMakeSize(cs.width, CGFLOAT_MAX);
+        tv.textContainer.widthTracksTextView = YES;
+        tv.textContainerInset = NSMakeSize(6, 6);
+        tv.editable = NO;
+        tv.selectable = YES;
+        tv.font = [NSFont systemFontOfSize:12.5];
+        tv.textColor = [NSColor labelColor];
+        tv.backgroundColor = [NSColor textBackgroundColor];
+        tv.string = nt;
+        scroll.documentView = tv;
+        [box addSubview:scroll];
+
+        NSButton *chkAuto = [NSButton checkboxWithTitle:@"启动时自动检查更新" target:nil action:nil];
+        chkAuto.frame = NSMakeRect(0, 8, 196, 22);
+        chkAuto.state = initAuto ? NSControlStateValueOn : NSControlStateValueOff;
+        [box addSubview:chkAuto];
+
+        NSButton *chkSupp = [NSButton checkboxWithTitle:@"不提示更新" target:nil action:nil];
+        chkSupp.frame = NSMakeRect(204, 8, 160, 22);
+        chkSupp.state = initSupp ? NSControlStateValueOn : NSControlStateValueOff;
+        [box addSubview:chkSupp];
+
+        al.accessoryView = box;
+        NSModalResponse resp = [al runModal];
+        outAuto = (chkAuto.state == NSControlStateValueOn) ? 1 : 0;
+        outSupp = (chkSupp.state == NSControlStateValueOn) ? 1 : 0;
+        if (pb && resp == NSAlertFirstButtonReturn) {
+            clickedPrimary = 1;
+        }
+    };
+    if ([NSThread isMainThread]) blk();
+    else dispatch_sync(dispatch_get_main_queue(), blk);
+
+    if (io_auto_check) *io_auto_check = outAuto;
+    if (io_suppress_prompt) *io_suppress_prompt = outSupp;
+    return clickedPrimary;
+}
+
 int wd_ui_prompt_text(const char *title, const char *message, const char *initial, char **out_text) {
     if (!out_text) return 0;
     *out_text = NULL;
@@ -763,5 +924,17 @@ void wd_ui_open_folder(const char *path) {
     NSString *p = [NSString stringWithUTF8String:path];
     wd_main_async(^{
         [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
+    });
+}
+
+void wd_ui_open_url(const char *url_str) {
+    if (!url_str || !url_str[0]) return;
+    NSString *raw = [NSString stringWithUTF8String:url_str];
+    if (!raw) return;
+    wd_main_async(^{
+        NSURL *u = [NSURL URLWithString:raw];
+        if (u) {
+            [[NSWorkspace sharedWorkspace] openURL:u];
+        }
     });
 }

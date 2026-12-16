@@ -34,6 +34,7 @@ import (
 	"landesk/internal/mac"
 	"landesk/internal/proto"
 	"landesk/internal/ui"
+	"landesk/internal/updater"
 	"landesk/internal/viewer"
 )
 
@@ -51,6 +52,7 @@ const (
 	hitConnect
 	hitQuit
 	hitRenameSelf
+	hitCheckUpdate
 	hitHostRowBase
 )
 
@@ -64,22 +66,28 @@ type appState struct {
 	cfg     *config.Config
 	tracker *ui.PeerTracker
 
-	mu            sync.Mutex
-	srv           *host.Server
-	activePort    int
-	clip          *mac.Clipboard
-	cancelDisc    context.CancelFunc
-	clients       int
-	controllers   []string
-	connecting    bool
-	autoOn        bool
-	screenPerm    bool
-	inputPerm     bool
-	reqPermBusy   bool
-	askedSCKPerm  bool
-	peers         []ui.PeerRow
-	logs          []string
-	autoPwForAddr string
+	mu                    sync.Mutex
+	srv                   *host.Server
+	activePort            int
+	clip                  *mac.Clipboard
+	cancelDisc            context.CancelFunc
+	clients               int
+	controllers           []string
+	connecting            bool
+	autoOn                bool
+	screenPerm            bool
+	inputPerm             bool
+	reqPermBusy           bool
+	lockFile              *os.File
+	curBinHash            string
+	stalePermAfterUpgrade bool
+	askedSCKPerm          bool
+	checkingUpdate        bool
+	availUpdate           *updater.ReleaseInfo
+	updateDialogOpen      bool
+	peers                 []ui.PeerRow
+	logs                  []string
+	autoPwForAddr         string
 
 	hoverHit     int
 	pressHit     int
@@ -152,16 +160,15 @@ func Run() {
 	// Single-instance check matching Windows: if WhiteDesk is already running in
 	// the menu bar (e.g. from LaunchAgent or another folder), wake up its window
 	// instead of launching a duplicate copy that fights over port 7890.
+	var lockFile *os.File
 	if *connFlag == "" {
-		lockFile, ok := mac.AcquireSingleInstance(filepath.Join(config.UserDir(), "whitedesk.lock"))
+		var ok bool
+		lockFile, ok = mac.AcquireSingleInstance(filepath.Join(config.UserDir(), "whitedesk.lock"))
 		if !ok {
 			if !startInTray {
 				C.wd_ui_notify_existing_instance()
 			}
 			return
-		}
-		if lockFile != nil {
-			defer lockFile.Close()
 		}
 	}
 
@@ -175,12 +182,14 @@ func Run() {
 	gApp = &appState{
 		cfg:          cfg,
 		tracker:      pt,
+		lockFile:     lockFile,
 		selectedIdx:  -1,
 		lastClickIdx: -1,
 		autoOn:       autoEnabled,
 		askedSCKPerm: cfg.MacPermAsked,
 		peers:        pt.BuildRows(cfg, discovery.LocalIPv4(), nil, time.Now()),
 	}
+	defer gApp.releaseLock()
 	if cfg.LastHost != "" && cfg.LastPassword != "" {
 		gApp.autoPwForAddr = config.NormalizePeerAddr(cfg.LastHost)
 	}
@@ -189,15 +198,50 @@ func Run() {
 	go func() {
 		time.Sleep(220 * time.Millisecond)
 		// Check TCC permissions AFTER NSApplication is initialized so SkyLight does not cache stale pre-init values.
+		curHash := mac.ExecutableFingerprint()
 		sp := mac.HasScreenPermission()
-		if !sp && cfg.MacPermAsked {
+		if !sp && (cfg.MacPermAsked || cfg.MacPermEverGranted) {
 			sp = mac.ProbeScreenPermission()
 		}
 		ip := mac.HasInputPermission()
+
+		shouldPromptUpgrade := false
 		gApp.mu.Lock()
+		gApp.curBinHash = curHash
 		gApp.screenPerm = sp
 		gApp.inputPerm = ip
+		if sp && ip {
+			gApp.stalePermAfterUpgrade = false
+			changed := false
+			if !cfg.MacPermEverGranted {
+				cfg.MacPermEverGranted = true
+				changed = true
+			}
+			if curHash != "" && cfg.MacLastBinHash != curHash {
+				cfg.MacLastBinHash = curHash
+				changed = true
+			}
+			if cfg.MacUpgradeNotifiedHash != "" {
+				cfg.MacUpgradeNotifiedHash = ""
+				changed = true
+			}
+			if changed {
+				_ = cfg.Save()
+			}
+		} else {
+			prior := cfg.MacPermEverGranted || cfg.MacPermAsked
+			binChanged := cfg.MacLastBinHash != "" && curHash != "" && cfg.MacLastBinHash != curHash
+			legacyPrior := cfg.MacLastBinHash == "" && prior
+			stale := binChanged || legacyPrior
+			gApp.stalePermAfterUpgrade = stale
+			if !startInTray && stale && curHash != "" && cfg.MacUpgradeNotifiedHash != curHash {
+				cfg.MacUpgradeNotifiedHash = curHash
+				_ = cfg.Save()
+				shouldPromptUpgrade = true
+			}
+		}
 		gApp.mu.Unlock()
+		gApp.syncUpdateMenus()
 
 		gApp.setFieldText(1, cfg.Password)
 		gApp.setFieldText(2, cfg.LastHost)
@@ -216,6 +260,7 @@ func Run() {
 		}
 		go gApp.discoveryLoop()
 		go gApp.statusRefreshLoop()
+		gApp.startAutoUpdateCheck()
 
 		if *connFlag != "" {
 			pw := *pwFlag
@@ -227,6 +272,12 @@ func Run() {
 				}
 			}
 			gApp.connect(*connFlag, pw)
+		} else if shouldPromptUpgrade {
+			gApp.logf("检测到 WhiteDesk 已替换或升级为新版，需重新激活 macOS 录屏与控制权限")
+			go func() {
+				time.Sleep(450 * time.Millisecond)
+				gApp.requestMissingPerm(false)
+			}()
 		}
 	}()
 
@@ -344,7 +395,11 @@ func (a *appState) statusRefreshLoop() {
 		a.mu.Lock()
 		changed := sp != a.screenPerm || ip != a.inputPerm || au != a.autoOn
 		a.screenPerm, a.inputPerm, a.autoOn = sp, ip, au
+		bothReady := sp && ip && a.stalePermAfterUpgrade
 		a.mu.Unlock()
+		if bothReady {
+			a.markPermissionsGranted()
+		}
 		if changed {
 			a.syncTrayAndRedraw()
 		}
@@ -401,6 +456,9 @@ func (a *appState) hitTest(lx, ly int) int {
 	scrollOff := a.scrollOff
 	a.mu.Unlock()
 
+	if (lRect{114, 61, 134, 23}).contains(lx, ly) {
+		return hitCheckUpdate
+	}
 	if (lRect{330, 61, 250, 24}).contains(lx, ly) {
 		return hitRenameSelf
 	}
@@ -416,7 +474,7 @@ func (a *appState) hitTest(lx, ly int) int {
 	if (lRect{514, 199, 48, 26}).contains(lx, ly) {
 		return hitAutostart
 	}
-	if !allPerm && (lRect{218, 198, 184, 28}).contains(lx, ly) {
+	if !allPerm && (lRect{204, 198, 224, 28}).contains(lx, ly) {
 		return hitElevate
 	}
 	if (lRect{304, 247, 258, 28}).contains(lx, ly) {
@@ -483,6 +541,9 @@ func goLauncherPaint(physW, physH C.int, scale C.double, focusedField C.int, pix
 	autoOn := gApp.autoOn
 	screenPerm := gApp.screenPerm
 	inputPerm := gApp.inputPerm
+	stalePerm := gApp.stalePermAfterUpgrade
+	checkingUpd := gApp.checkingUpdate
+	availUpd := gApp.availUpdate
 	connecting := gApp.connecting
 	hoverHit := gApp.hoverHit
 	pressHit := gApp.pressHit
@@ -518,7 +579,27 @@ func goLauncherPaint(physW, physH C.int, scale C.double, focusedField C.int, pix
 	cv.FillRoundRect(sf(384), sf(20), sf(196), sf(28), sf(14), badgeBg)
 	cv.FillCircle(sf(400), sf(34), sf(4.2), badgeDot)
 
-	// Editable Self Device Name Pill above Section 1 Card
+	// Check Update Pill + Editable Self Device Name Pill above Section 1 Card
+	updBg := ui.ColCard
+	updBorder := ui.ColSeparator
+	updFg := ui.ColTextSecond
+	updLabel := fmt.Sprintf("检查更新 · v%s", config.AppVersion)
+	if availUpd != nil {
+		updBg = ui.ColBlueSoft
+		updBorder = ui.HexA(0x007AFF, 120)
+		updFg = ui.ColBlue
+		updLabel = fmt.Sprintf("● 有新版 v%s", availUpd.Version)
+	} else if checkingUpd {
+		updBg = ui.ColBlueSoft
+		updFg = ui.ColBlue
+		updLabel = "正在检查更新…"
+	} else if hoverHit == hitCheckUpdate {
+		updBg = ui.ColBlueSoft
+		updFg = ui.ColBlue
+	}
+	cv.FillRoundRect(sf(114), sf(61), sf(134), sf(23), sf(11.5), updBg)
+	cv.StrokeRoundRect(sf(114), sf(61), sf(134), sf(23), sf(11.5), max(1.0, 0.8*sc), updBorder)
+
 	nameBg := ui.ColCard
 	nameFg := ui.ColTextSecond
 	if hoverHit == hitRenameSelf {
@@ -551,13 +632,13 @@ func goLauncherPaint(physW, physH C.int, scale C.double, focusedField C.int, pix
 
 	allPerm := screenPerm && inputPerm
 	if allPerm {
-		cv.FillRoundRect(sf(218), sf(198), sf(184), sf(26), sf(13), ui.ColGreenSoft)
+		cv.FillRoundRect(sf(204), sf(198), sf(224), sf(26), sf(13), ui.ColGreenSoft)
 	} else {
 		elBg := ui.ColOrangeSoft
 		if hoverHit == hitElevate {
 			elBg = ui.Hex(0xFFE5BD)
 		}
-		cv.FillRoundRect(sf(218), sf(198), sf(184), sf(28), sf(14), elBg)
+		cv.FillRoundRect(sf(204), sf(198), sf(224), sf(28), sf(14), elBg)
 	}
 	cv.Toggle(sf(514), sf(199), sf(46), sf(26), autoOn, hoverHit == hitAutostart, sc)
 	cv.HLine(si(38), si(562), si(236), ui.ColSeparator)
@@ -668,8 +749,9 @@ func goLauncherPaint(physW, physH C.int, scale C.double, focusedField C.int, pix
 	drawMacText("局域网 GPU 低延迟远程桌面 · 拖拽直达文件夹", C.WDFontCaption, ui.ColTextSecond, 73, 38, 305, 18, C.WDAlignLeft)
 	drawMacText(badgeText, C.WDFontCaption, badgeFg, 410, 20, 164, 28, C.WDAlignLeft)
 
-	// Section 1 texts + Self Device Name
-	drawMacText("本机共享设置", C.WDFontSection, ui.ColTextSecond, 26, 66, 150, 18, C.WDAlignLeft)
+	// Section 1 texts + Check Update Pill + Self Device Name
+	drawMacText("本机共享设置", C.WDFontSection, ui.ColTextSecond, 26, 66, 82, 18, C.WDAlignLeft)
+	drawMacText(updLabel, C.WDFontCaption, updFg, 114, 61, 134, 23, C.WDAlignCenter)
 	drawMacText("本机名称："+selfName+"  ✎", C.WDFontCaption, nameFg, 340, 61, 232, 23, C.WDAlignRight)
 	drawMacText("允许远程控制本机", C.WDFontBodyBold, ui.ColTextPrimary, 38, 95, 320, 22, C.WDAlignLeft)
 	if nClients > 0 && len(ctrls) > 0 {
@@ -685,16 +767,22 @@ func goLauncherPaint(physW, physH C.int, scale C.double, focusedField C.int, pix
 	drawMacText("访问密码", C.WDFontBody, ui.ColTextSecond, 278, 149, 60, 30, C.WDAlignLeft)
 	drawMacText("↻ 随机", C.WDFontBody, ui.ColTextPrimary, 492, 149, 70, 30, C.WDAlignCenter)
 
-	drawMacText("开机自动启动后台常驻", C.WDFontBody, ui.ColTextPrimary, 38, 188, 178, 48, C.WDAlignLeft)
+	drawMacText("开机自动启动后台常驻", C.WDFontBody, ui.ColTextPrimary, 38, 188, 162, 48, C.WDAlignLeft)
 	switch {
 	case allPerm:
-		drawMacText("✓ 录屏与键鼠控制权限已就绪", C.WDFontCaption, ui.Hex(0x1E8E3E), 218, 198, 184, 26, C.WDAlignCenter)
+		drawMacText("✓ 录屏与键鼠控制权限已就绪", C.WDFontCaption, ui.Hex(0x1E8E3E), 204, 198, 224, 26, C.WDAlignCenter)
+	case stalePerm && !screenPerm && !inputPerm:
+		drawMacText("⚡ 新版需刷新录屏与控制权限", C.WDFontCaption, ui.Hex(0xC96A00), 204, 198, 224, 28, C.WDAlignCenter)
+	case stalePerm && !screenPerm:
+		drawMacText("⚡ 新版需刷新屏幕录制权限", C.WDFontCaption, ui.Hex(0xC96A00), 204, 198, 224, 28, C.WDAlignCenter)
+	case stalePerm && !inputPerm:
+		drawMacText("⚡ 新版需刷新键鼠控制权限", C.WDFontCaption, ui.Hex(0xC96A00), 204, 198, 224, 28, C.WDAlignCenter)
 	case !screenPerm && !inputPerm:
-		drawMacText("⚡ 授权录屏与控制（仅被控需开）", C.WDFontCaption, ui.Hex(0xC96A00), 218, 198, 184, 28, C.WDAlignCenter)
+		drawMacText("⚡ 授权录屏与控制（仅被控需开）", C.WDFontCaption, ui.Hex(0xC96A00), 204, 198, 224, 28, C.WDAlignCenter)
 	case screenPerm && !inputPerm:
-		drawMacText("录屏已开 ✓ · 点此授权键鼠控制", C.WDFontCaption, ui.Hex(0xC96A00), 218, 198, 184, 28, C.WDAlignCenter)
+		drawMacText("录屏已开 ✓ · 点此授权键鼠控制", C.WDFontCaption, ui.Hex(0xC96A00), 204, 198, 224, 28, C.WDAlignCenter)
 	default:
-		drawMacText("控制已开 ✓ · 点此授权屏幕录制", C.WDFontCaption, ui.Hex(0xC96A00), 218, 198, 184, 28, C.WDAlignCenter)
+		drawMacText("控制已开 ✓ · 点此授权屏幕录制", C.WDFontCaption, ui.Hex(0xC96A00), 204, 198, 224, 28, C.WDAlignCenter)
 	}
 
 	drawMacText("默认接收文件夹", C.WDFontBody, ui.ColTextPrimary, 38, 241, 200, 20, C.WDAlignLeft)
@@ -876,7 +964,7 @@ func (a *appState) activateHit(h int) {
 	case h == hitAutostart:
 		a.toggleAutostart()
 	case h == hitElevate:
-		a.requestMissingPerm()
+		go a.requestMissingPerm(false)
 	case h == hitOpenInbox:
 		a.openInbox()
 	case h == hitConnect:
@@ -886,6 +974,8 @@ func (a *appState) activateHit(h int) {
 		C.wd_ui_hide_launcher()
 	case h == hitRenameSelf:
 		go a.promptRenameSelf()
+	case h == hitCheckUpdate:
+		a.checkForUpdates(true)
 	case h >= hitHostRowBase:
 		idx := h - hitHostRowBase
 		a.mu.Lock()
@@ -1106,7 +1196,66 @@ func (a *appState) choiceDialog(title, msg, btn1, btn2 string) bool {
 	return C.wd_ui_choice(ct, cm, cb1, cb2) != 0
 }
 
-func (a *appState) requestMissingPerm() {
+func (a *appState) choice3Dialog(title, msg, btn1, btn2, btn3 string) int {
+	ct := C.CString(title)
+	cm := C.CString(msg)
+	cb1 := C.CString(btn1)
+	cb2 := C.CString(btn2)
+	cb3 := C.CString(btn3)
+	defer C.free(unsafe.Pointer(ct))
+	defer C.free(unsafe.Pointer(cm))
+	defer C.free(unsafe.Pointer(cb1))
+	defer C.free(unsafe.Pointer(cb2))
+	defer C.free(unsafe.Pointer(cb3))
+	return int(C.wd_ui_choice3(ct, cm, cb1, cb2, cb3))
+}
+
+func (a *appState) releaseLock() {
+	a.mu.Lock()
+	f := a.lockFile
+	a.lockFile = nil
+	a.mu.Unlock()
+	if f != nil {
+		_ = f.Close()
+	}
+}
+
+func (a *appState) markPermissionsGranted() {
+	a.mu.Lock()
+	h := a.curBinHash
+	changed := false
+	a.screenPerm = true
+	a.inputPerm = true
+	a.stalePermAfterUpgrade = false
+	if !a.cfg.MacPermEverGranted {
+		a.cfg.MacPermEverGranted = true
+		changed = true
+	}
+	if h != "" && a.cfg.MacLastBinHash != h {
+		a.cfg.MacLastBinHash = h
+		changed = true
+	}
+	if a.cfg.MacUpgradeNotifiedHash != "" {
+		a.cfg.MacUpgradeNotifiedHash = ""
+		changed = true
+	}
+	if changed {
+		_ = a.cfg.Save()
+	}
+	a.mu.Unlock()
+	a.syncTrayAndRedraw()
+}
+
+func (a *appState) relaunchApp() {
+	a.releaseLock()
+	if err := mac.SpawnRelaunch(); err != nil {
+		a.alert(AppName, "自动重启失败："+err.Error()+"\n\n请手动退出 WhiteDesk 后重新打开。", true)
+		return
+	}
+	C.wd_ui_quit()
+}
+
+func (a *appState) requestMissingPerm(forceReset bool) {
 	a.mu.Lock()
 	if a.reqPermBusy {
 		a.mu.Unlock()
@@ -1114,6 +1263,8 @@ func (a *appState) requestMissingPerm() {
 	}
 	a.reqPermBusy = true
 	a.askedSCKPerm = true
+	stale := a.stalePermAfterUpgrade
+	askedBefore := a.cfg.MacPermAsked || a.cfg.MacPermEverGranted
 	if !a.cfg.MacPermAsked {
 		a.cfg.MacPermAsked = true
 		_ = a.cfg.Save()
@@ -1126,61 +1277,264 @@ func (a *appState) requestMissingPerm() {
 			a.reqPermBusy = false
 			a.mu.Unlock()
 		}()
+
 		sp := mac.HasScreenPermission() || mac.ProbeScreenPermission()
+		ip := mac.HasInputPermission()
+		if sp && ip {
+			a.markPermissionsGranted()
+			a.logf("✓ 屏幕录制与辅助功能权限均已生效")
+			return
+		}
+
+		var missing []string
+		if !sp {
+			missing = append(missing, "屏幕录制")
+		}
+		if !ip {
+			missing = append(missing, "辅助功能（键鼠控制）")
+		}
+
+		needReset := forceReset
+		if !forceReset && (stale || askedBefore) {
+			msg := fmt.Sprintf(
+				"当前版本缺少对新二进制包生效的权限：%s。\n\n"+
+					"为什么系统设置里开关还是开着，软件却依然提示要权限？\n"+
+					"开源版未使用付费 Apple 开发者证书公证，每次替换 WhiteDesk.app 更新包后，macOS 会按程序签名哈希重新校验权限；系统设置界面虽然继续显示旧记录“已开启”，但实际并未对当前新版生效。\n\n"+
+					"请点击【清理旧记录并重新授权】刷新系统记录并重新勾选；如果您刚刚已在系统设置中删除旧项并重新勾选，可点击【我已开启，立即重启】。",
+				strings.Join(missing, "、"),
+			)
+			choice := a.choice3Dialog("需要重新激活新版 WhiteDesk 权限", msg, "清理旧记录并重新授权", "我已开启，立即重启", "取消")
+			switch choice {
+			case 3:
+				return
+			case 2:
+				sp2 := mac.HasScreenPermission() || mac.ProbeScreenPermission()
+				ip2 := mac.HasInputPermission()
+				if sp2 && ip2 {
+					a.markPermissionsGranted()
+					a.logf("✓ 权限已直接生效")
+					return
+				}
+				a.relaunchApp()
+				return
+			case 1:
+				needReset = true
+			}
+		}
+
+		var resetErrs []string
+		if !sp && needReset {
+			if err := mac.ResetTCCPermission("ScreenCapture"); err != nil {
+				resetErrs = append(resetErrs, err.Error())
+			}
+		}
+		if !ip && needReset {
+			if err := mac.ResetTCCPermission("Accessibility"); err != nil {
+				resetErrs = append(resetErrs, err.Error())
+			}
+		}
+
 		if !sp {
 			a.logf("正在向 macOS 请求屏幕录制权限…")
 			granted, fastDenied := mac.RequestScreenPermission()
 			if granted {
 				sp = true
 				a.logf("✓ 屏幕录制权限已成功开启")
-			} else if fastDenied {
-				if a.choiceDialog(
-					"刷新旧版屏幕录制授权记录？",
-					"检测到系统设置中可能仍绑定着旧版本 WhiteDesk 的签名记录，导致开启开关后未对当前版本生效。\n\n点击【刷新并重新弹窗】可清除旧记录并立即重新弹出系统“允许”窗口。",
-					"刷新并重新弹窗",
-					"仅打开系统设置",
-				) {
+			} else {
+				if fastDenied && !needReset {
 					_ = mac.ResetTCCPermission("ScreenCapture")
 					if ok, _ := mac.RequestScreenPermission(); ok {
 						sp = true
 						a.logf("✓ 屏幕录制权限已刷新并开启")
-					} else {
-						mac.OpenScreenSettings()
-						a.logf("请在弹出的设置窗口中开启 WhiteDesk 录屏开关")
 					}
-				} else {
-					mac.OpenScreenSettings()
 				}
-			} else {
-				mac.OpenScreenSettings()
-				a.logf("请在【录屏与系统录音】设置中开启 WhiteDesk")
-			}
-		} else if !mac.HasInputPermission() {
-			if a.choiceDialog(
-				"开启辅助功能（远程键鼠控制）权限",
-				"被控端需要 macOS“辅助功能”权限才能接收远程鼠标与键盘操作。\n\n若已在系统设置中勾选过旧版本但仍显示未生效，请点【刷新旧记录并授权】。",
-				"打开授权 / 系统设置",
-				"刷新旧记录并授权",
-			) {
-				mac.RequestInputPermission()
-				a.logf("请在【辅助功能】设置中开启 WhiteDesk")
-			} else {
-				_ = mac.ResetTCCPermission("Accessibility")
-				mac.RequestInputPermission()
-				a.logf("已刷新旧版辅助功能记录，请在弹窗或设置中开启 WhiteDesk")
+				if !sp {
+					mac.OpenScreenSettings()
+					a.logf("请在【录屏与系统录音】中重新开启 WhiteDesk（如开关已存在请先点「-」移除再添加）")
+				}
 			}
 		}
+
+		ip = mac.HasInputPermission()
+		if !ip {
+			mac.RequestInputPermission()
+			a.logf("请在【辅助功能】中重新勾选 WhiteDesk（如旧开关无效请选中点「-」删除后再重新勾选）")
+		}
+
 		time.Sleep(350 * time.Millisecond)
-		ip := mac.HasInputPermission()
 		if !sp {
-			sp = mac.HasScreenPermission()
+			sp = mac.HasScreenPermission() || mac.ProbeScreenPermission()
 		}
-		a.mu.Lock()
-		a.screenPerm = sp
-		a.inputPerm = ip
-		a.mu.Unlock()
-		a.syncTrayAndRedraw()
+		ip = mac.HasInputPermission()
+		if len(resetErrs) > 0 && (!sp || !ip) {
+			a.logf("提示：系统限制自动清除旧 TCC 记录（%s），可在系统设置点「-」删除旧项后重勾并重启本应用", strings.Join(resetErrs, "; "))
+		}
+
+		if sp && ip {
+			a.markPermissionsGranted()
+		} else {
+			a.mu.Lock()
+			a.screenPerm = sp
+			a.inputPerm = ip
+			a.mu.Unlock()
+			a.syncTrayAndRedraw()
+		}
 	}()
+}
+
+func (a *appState) syncUpdateMenus() {
+	a.mu.Lock()
+	autoI, suppI := C.int(0), C.int(0)
+	if a.cfg.AutoCheckUpdateEnabled() {
+		autoI = 1
+	}
+	if a.cfg.SuppressUpdatePrompt {
+		suppI = 1
+	}
+	a.mu.Unlock()
+	C.wd_ui_set_update_menu_state(autoI, suppI)
+}
+
+func (a *appState) startAutoUpdateCheck() {
+	go func() {
+		time.Sleep(2500 * time.Millisecond)
+		a.mu.Lock()
+		enabled := a.cfg.AutoCheckUpdateEnabled() && !a.cfg.SuppressUpdatePrompt
+		a.mu.Unlock()
+		if enabled {
+			a.checkForUpdates(false)
+		}
+	}()
+}
+
+func (a *appState) checkForUpdates(manual bool) {
+	a.mu.Lock()
+	if a.checkingUpdate {
+		a.mu.Unlock()
+		return
+	}
+	a.checkingUpdate = true
+	a.mu.Unlock()
+	C.wd_ui_invalidate()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		info, hasUpdate, err := updater.CheckLatest(ctx, config.AppVersion)
+		cancel()
+
+		a.mu.Lock()
+		a.checkingUpdate = false
+		if err == nil && info != nil {
+			if hasUpdate {
+				a.availUpdate = info
+			} else {
+				a.availUpdate = nil
+			}
+		}
+		suppressAuto := !manual && a.cfg.SuppressUpdatePrompt
+		dialogBusy := a.updateDialogOpen
+		a.mu.Unlock()
+		C.wd_ui_invalidate()
+
+		if err != nil {
+			if manual {
+				a.logf("检查更新失败：%v", err)
+				a.alert(AppName+" — 检查更新失败", "无法连接到 GitHub 获取最新版本信息："+err.Error()+"\n\n请检查网络连接或代理设置后重试。", true)
+			}
+			return
+		}
+		if !hasUpdate {
+			if manual {
+				a.logf("当前已是最新版本 v%s", config.AppVersion)
+				a.showUpdateDialog(info, false)
+			}
+			return
+		}
+		a.logf("发现新版本 v%s（当前 v%s）", info.Version, config.AppVersion)
+		if suppressAuto || dialogBusy {
+			return
+		}
+		a.showUpdateDialog(info, true)
+	}()
+}
+
+func (a *appState) showUpdateDialog(info *updater.ReleaseInfo, hasUpdate bool) {
+	a.mu.Lock()
+	if a.updateDialogOpen {
+		a.mu.Unlock()
+		return
+	}
+	a.updateDialogOpen = true
+	prevAuto := a.cfg.AutoCheckUpdateEnabled()
+	prevSupp := a.cfg.SuppressUpdatePrompt
+	a.mu.Unlock()
+
+	defer func() {
+		a.mu.Lock()
+		a.updateDialogOpen = false
+		a.mu.Unlock()
+	}()
+
+	title := "当前已是最新版本"
+	subtitle := fmt.Sprintf("当前版本：v%s（GitHub 最新：%s）", config.AppVersion, info.TagName)
+	notes := info.Notes
+	primary := ""
+	secondary := "关闭"
+	if hasUpdate {
+		title = fmt.Sprintf("发现新版本 v%s", info.Version)
+		pub := ""
+		if info.PublishedAt != "" {
+			pub = " · 发布于 " + info.PublishedAt
+		}
+		subtitle = fmt.Sprintf("当前版本 v%s  →  最新版本 v%s%s", config.AppVersion, info.Version, pub)
+		primary = "前往下载更新"
+		secondary = "稍后再说"
+	}
+
+	autoC, suppC := C.int(0), C.int(0)
+	if prevAuto {
+		autoC = 1
+	}
+	if prevSupp {
+		suppC = 1
+	}
+	ct := C.CString(title)
+	cs := C.CString(subtitle)
+	cn := C.CString(notes)
+	cp := C.CString(primary)
+	csec := C.CString(secondary)
+	defer C.free(unsafe.Pointer(ct))
+	defer C.free(unsafe.Pointer(cs))
+	defer C.free(unsafe.Pointer(cn))
+	defer C.free(unsafe.Pointer(cp))
+	defer C.free(unsafe.Pointer(csec))
+
+	downloadClicked := C.wd_ui_update_dialog(ct, cs, cn, cp, csec, &autoC, &suppC) != 0
+	newAuto := autoC != 0
+	newSupp := suppC != 0
+	if newAuto != prevAuto || newSupp != prevSupp {
+		a.mu.Lock()
+		a.cfg.SetAutoCheckUpdate(newAuto)
+		a.cfg.SuppressUpdatePrompt = newSupp
+		_ = a.cfg.Save()
+		a.mu.Unlock()
+		a.syncUpdateMenus()
+		a.logf("已更新检查设置：启动自动检查=%v，不提示更新=%v", newAuto, newSupp)
+	}
+
+	if downloadClicked {
+		target := info.DownloadURL
+		if !updater.SafeHTTPURL(target) {
+			target = info.ReleaseURL
+		}
+		if !updater.SafeHTTPURL(target) {
+			target = updater.ReleasesPageURL
+		}
+		cu := C.CString(target)
+		C.wd_ui_open_url(cu)
+		C.free(unsafe.Pointer(cu))
+		a.logf("已在浏览器打开 v%s 下载页面", info.Version)
+	}
 }
 
 func (a *appState) openInbox() {
@@ -1557,13 +1911,17 @@ func goLauncherOnTrayAction(action C.int) {
 	case 4:
 		go func() {
 			gApp.mu.Lock()
-			needProbe := gApp.askedSCKPerm && !gApp.screenPerm && !gApp.reqPermBusy
+			needProbe := (gApp.askedSCKPerm || gApp.cfg.MacPermEverGranted) && !gApp.screenPerm && !gApp.reqPermBusy
 			gApp.mu.Unlock()
 			sp := mac.HasScreenPermission()
 			if !sp && needProbe {
 				sp = mac.ProbeScreenPermission()
 			}
 			ip := mac.HasInputPermission()
+			if sp && ip {
+				gApp.markPermissionsGranted()
+				return
+			}
 			gApp.mu.Lock()
 			changed := sp != gApp.screenPerm || ip != gApp.inputPerm
 			gApp.screenPerm, gApp.inputPerm = sp, ip
@@ -1572,6 +1930,32 @@ func goLauncherOnTrayAction(action C.int) {
 				gApp.syncTrayAndRedraw()
 			}
 		}()
+	case 5:
+		gApp.checkForUpdates(true)
+	case 6:
+		gApp.mu.Lock()
+		next := !gApp.cfg.AutoCheckUpdateEnabled()
+		gApp.cfg.SetAutoCheckUpdate(next)
+		_ = gApp.cfg.Save()
+		gApp.mu.Unlock()
+		gApp.syncUpdateMenus()
+		if next {
+			gApp.logf("已开启启动时自动检查更新")
+		} else {
+			gApp.logf("已关闭启动时自动检查更新")
+		}
+	case 7:
+		gApp.mu.Lock()
+		next := !gApp.cfg.SuppressUpdatePrompt
+		gApp.cfg.SuppressUpdatePrompt = next
+		_ = gApp.cfg.Save()
+		gApp.mu.Unlock()
+		gApp.syncUpdateMenus()
+		if next {
+			gApp.logf("已开启“不提示更新”（仍可点击检查更新手动查看）")
+		} else {
+			gApp.logf("已恢复新版本更新弹窗提示")
+		}
 	}
 }
 
@@ -1579,6 +1963,7 @@ func goLauncherOnTrayAction(action C.int) {
 func goLauncherOnQuitApp() {
 	closeAllMacViewers()
 	if gApp != nil {
+		gApp.releaseLock()
 		gApp.mu.Lock()
 		srv := gApp.srv
 		clip := gApp.clip

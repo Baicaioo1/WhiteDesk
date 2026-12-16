@@ -11,11 +11,15 @@ import "C"
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,10 +57,72 @@ func RequestInputPermission() {
 	C.wd_mac_request_input_permission()
 }
 
+// OpenInputSettings opens System Settings -> Privacy & Security -> Accessibility.
+func OpenInputSettings() {
+	C.wd_mac_open_input_settings()
+}
+
 // ResetTCCPermission runs Apple's official /usr/bin/tccutil to clear a stale
 // ad-hoc signature record for com.whitedesk.app when explicitly requested by the user.
 func ResetTCCPermission(service string) error {
-	return exec.Command("/usr/bin/tccutil", "reset", service, "com.whitedesk.app").Run()
+	out, err := exec.Command("/usr/bin/tccutil", "reset", service, "com.whitedesk.app").CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("%s: %w (%s)", service, err, msg)
+		}
+		return fmt.Errorf("%s: %w", service, err)
+	}
+	return nil
+}
+
+// ExecutableFingerprint returns a short SHA-256 fingerprint of the running executable
+// so macOS upgrade checks can detect when an ad-hoc .app bundle was replaced.
+func ExecutableFingerprint() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	f, err := os.Open(exe)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// SpawnRelaunch waits for the current PID to exit and releases its single-instance
+// lock before launching a fresh instance of WhiteDesk.
+func SpawnRelaunch() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	pid := strconv.Itoa(os.Getpid())
+	if appDir, ok := enclosingAppBundle(exe); ok {
+		return exec.Command("/bin/sh", "-c", `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i+1)); done; open -n "$2" >/dev/null 2>&1 &`, "_", pid, appDir).Start()
+	}
+	return exec.Command("/bin/sh", "-c", `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i+1)); done; "$2" >/dev/null 2>&1 &`, "_", pid, exe).Start()
+}
+
+func enclosingAppBundle(exePath string) (string, bool) {
+	macOSDir := filepath.Dir(exePath)
+	contentsDir := filepath.Dir(macOSDir)
+	appDir := filepath.Dir(contentsDir)
+	if filepath.Base(macOSDir) == "MacOS" && filepath.Base(contentsDir) == "Contents" && strings.HasSuffix(strings.ToLower(appDir), ".app") {
+		return appDir, true
+	}
+	return "", false
 }
 
 // SystemPowerAction performs an authenticated macOS "reboot" or "shutdown".

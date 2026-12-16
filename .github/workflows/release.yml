@@ -59,7 +59,7 @@ jobs:
       - name: Build Windows Portable & Setup Installer
         shell: pwsh
         run: |
-          $ver = "1.1.1"
+          $ver = "1.2.0"
           if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
             $ver = "${{ github.ref_name }}".TrimStart("v")
           } elseif ("${{ github.event.inputs.version }}" -ne "") {
@@ -72,7 +72,7 @@ jobs:
           $env:CGO_ENABLED = "0"
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go build -trimpath -ldflags "-H windowsgui -s -w" -o dist/WhiteDesk.exe .
+          go build -trimpath -ldflags "-H windowsgui -s -w -X landesk/internal/config.AppVersion=$ver" -o dist/WhiteDesk.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item dist/WhiteDesk.exe dist/WhiteDesk-Windows-x64-Portable.exe -Force
@@ -118,7 +118,7 @@ jobs:
 
       - name: Build macOS Universal Bundle, DMG & ZIP
         run: |
-          VER="1.1.1"
+          VER="1.2.0"
           INPUT_VER="${{ github.event.inputs.version }}"
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
