@@ -279,7 +279,7 @@ func (c *Canvas) Toggle(x, y, w, h float64, on, hover bool, scale float64) {
 
 // AppLogo draws a crisp macOS-style gradient squircle icon with overlapping displays.
 func (c *Canvas) AppLogo(x, y, size float64) {
-	r := size * 0.24
+	r := size * 0.2237
 	cx, cy := x+size*0.5, y+size*0.5
 	hx, hy := size*0.5, size*0.5
 	x0 := max(0, int(math.Floor(x-1)))
@@ -342,11 +342,11 @@ func (c *Canvas) AppLogo(x, y, size float64) {
 func RenderAppIconBGRA(size int) []byte {
 	pix := make([]byte, size*size*4)
 	cv := Canvas{W: size, H: size, Pix: pix}
-	pad := float64(size) * 0.04
+	pad := float64(size) * 0.083
 	box := float64(size) - 2*pad
 	cv.AppLogo(pad, pad, box)
 
-	r := box * 0.24
+	r := box * 0.2237
 	cx, cy := float64(size)*0.5, float64(size)*0.5
 	hx, hy := box*0.5, box*0.5
 	for py := 0; py < size; py++ {

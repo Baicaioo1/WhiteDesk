@@ -50,34 +50,36 @@ def sd_polygon(px: float, py: float, pts) -> float:
 
 
 def render_icon_rgba(size: int) -> bytes:
-    """Render a crisp macOS/SwiftUI-style squircle app icon at `size x size`."""
+    """Render a crisp macOS/SwiftUI-style squircle app icon matching macOS/WhiteSee proportions."""
     s = float(size)
-    u = s / 256.0
     aa = max(0.65, 0.85 * (64.0 / max(size, 64)))
 
-    # Squircle geometry (padded slightly for clean silhouette at small sizes)
-    pad = 10.0 * u if size >= 32 else 4.0 * u
+    # Standardized ~8.30% transparent margin (83.4% visible squircle tile) and ~22.37% corner radius,
+    # matching GitHub Baicaioo1/WhiteSee and native macOS Dock app icon sizing.
+    pad = s * 0.083
     box = s - 2.0 * pad
+    tu = box / 236.0
     cx, cy = s * 0.5, s * 0.5
     hx, hy = box * 0.5, box * 0.5
-    rad = box * 0.235
+    rad = box * 0.2237
 
     out = bytearray(size * size * 4)
 
-    # Precompute scaled pointer polygon inside front screen
+    # Precomputed pointer polygon in 236-unit tile-artboard coordinates centered at (128, 128).
     arrow_pts = [
-        (134.0 * u, 123.0 * u),
-        (171.0 * u, 138.0 * u),
-        (154.5 * u, 144.5 * u),
-        (164.5 * u, 159.0 * u),
-        (156.5 * u, 164.5 * u),
-        (146.5 * u, 150.0 * u),
-        (139.0 * u, 164.0 * u),
+        (134.0, 123.0),
+        (171.0, 138.0),
+        (154.5, 144.5),
+        (164.5, 159.0),
+        (156.5, 164.5),
+        (146.5, 150.0),
+        (139.0, 164.0),
     ]
 
     for y in range(size):
         fy = y + 0.5
         gy = clamp01((fy - pad) / max(1.0, box))
+        ay = 128.0 + (fy - cy) / tu
         for x in range(size):
             fx = x + 0.5
             gx = clamp01((fx - pad) / max(1.0, box))
@@ -87,6 +89,8 @@ def render_icon_rgba(size: int) -> bytes:
             if bg_cov <= 0.0:
                 continue
 
+            ax = 128.0 + (fx - cx) / tu
+
             # Rich Apple-style diagonal gradient: Electric Cyan-Blue -> Royal Indigo
             t = clamp01(0.65 * gy + 0.35 * gx)
             # Subtle top specular glow
@@ -95,49 +99,48 @@ def render_icon_rgba(size: int) -> bytes:
             bg = clamp01((148.0 - t * 66.0) / 255.0 + glow * 0.85)
             bb = clamp01((255.0 - t * 18.0) / 255.0 + glow * 0.5)
 
-            # Inner subtle rim highlight (1.5u inside border)
-            rim = clamp01(1.0 - abs(d_bg + 1.5 * u) / max(1.0, 1.5 * u)) * (1.0 - gy * 0.7) * 0.22
+            # Inner subtle rim highlight (1.5tu inside border)
+            rim = clamp01(1.0 - abs(d_bg + 1.5 * tu) / max(1.0, 1.5 * tu)) * (1.0 - gy * 0.7) * 0.22
             br = clamp01(br + rim)
             bg = clamp01(bg + rim)
             bb = clamp01(bb + rim)
 
             # Back screen (translucent frosted glass card, top-left)
-            d_back = sd_round_rect(fx, fy, 106.0 * u, 102.0 * u, 52.0 * u, 37.0 * u, 11.0 * u)
-            back_fill = clamp01(0.5 - d_back / aa) * 0.30
-            back_ring = clamp01((2.8 * u) - abs(d_back)) / max(1.0, 1.2 * u)
-            back_ring = clamp01(back_ring) * 0.72
+            d_back = sd_round_rect(ax, ay, 106.0, 102.0, 52.0, 37.0, 11.0)
+            back_fill = clamp01(0.5 - (d_back * tu) / aa) * 0.30
+            back_ring = clamp01((2.8 - abs(d_back)) * tu / max(1.0, 1.2 * tu)) * 0.72
             w_alpha = max(back_fill, back_ring)
 
             # Cut out behind front screen for crisp depth separation
-            d_front_outer = sd_round_rect(fx, fy, 150.0 * u, 144.0 * u, 60.0 * u, 43.0 * u, 13.0 * u)
-            if d_front_outer < 4.0 * u:
-                cut = clamp01((d_front_outer + 2.0 * u) / max(1.0, 6.0 * u))
+            d_front_outer = sd_round_rect(ax, ay, 150.0, 144.0, 60.0, 43.0, 13.0)
+            if d_front_outer < 4.0:
+                cut = clamp01((d_front_outer + 2.0) * tu / max(1.0, 6.0 * tu))
                 w_alpha *= cut
 
             # Drop shadow under front screen
-            d_fshad = sd_round_rect(fx, fy - 6.0 * u, 150.0 * u, 144.0 * u, 56.0 * u, 39.0 * u, 12.0 * u)
-            if d_fshad < 12.0 * u:
-                sh = clamp01(1.0 - max(0.0, d_fshad) / max(1.0, 12.0 * u))
+            d_fshad = sd_round_rect(ax, ay - 6.0, 150.0, 144.0, 56.0, 39.0, 12.0)
+            if d_fshad < 12.0:
+                sh = clamp01(1.0 - max(0.0, d_fshad * tu) / max(1.0, 12.0 * tu))
                 sh = sh * sh * 0.28
                 br *= 1.0 - sh
                 bg *= 1.0 - sh
                 bb *= 1.0 - sh
 
             # Front primary screen (solid crisp white rounded display)
-            d_front = sd_round_rect(fx, fy, 150.0 * u, 144.0 * u, 56.0 * u, 39.0 * u, 12.0 * u)
-            front_cov = clamp01(0.5 - d_front / aa)
+            d_front = sd_round_rect(ax, ay, 150.0, 144.0, 56.0, 39.0, 12.0)
+            front_cov = clamp01(0.5 - (d_front * tu) / aa)
 
             # Stand pill under front screen
-            d_stand = sd_round_rect(fx, fy, 150.0 * u, 198.0 * u, 22.0 * u, 5.2 * u, 5.2 * u)
-            stand_cov = clamp01(0.5 - d_stand / aa) * 0.92
+            d_stand = sd_round_rect(ax, ay, 150.0, 198.0, 22.0, 5.2, 5.2)
+            stand_cov = clamp01(0.5 - (d_stand * tu) / aa) * 0.92
 
             fg = max(w_alpha, max(front_cov, stand_cov))
 
             # Crisp rounded cursor pointer inside the front screen
             bolt = 0.0
             if front_cov > 0.5 and size >= 24:
-                db = sd_polygon(fx, fy, arrow_pts) - 1.8 * u
-                bolt = clamp01(0.5 - db / aa)
+                db = sd_polygon(ax, ay, arrow_pts) - 1.8
+                bolt = clamp01(0.5 - (db * tu) / aa)
 
             r = br * (1.0 - fg) + 1.0 * fg
             g = bg * (1.0 - fg) + 1.0 * fg

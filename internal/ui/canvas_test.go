@@ -21,3 +21,31 @@ func TestSwiftUICanvasPrimitives(t *testing.T) {
 		t.Fatalf("unexpected button color BGR=(%d,%d,%d)", cv.Pix[o], cv.Pix[o+1], cv.Pix[o+2])
 	}
 }
+
+func TestRenderAppIconStandardMargin(t *testing.T) {
+	const sz = 256
+	bgra := RenderAppIconBGRA(sz)
+	if len(bgra) != sz*sz*4 {
+		t.Fatalf("unexpected pixel buffer len %d", len(bgra))
+	}
+	if bgra[3] != 0 || bgra[(sz*sz-1)*4+3] != 0 {
+		t.Fatalf("outer corners must be transparent, got alpha (%d, %d)", bgra[3], bgra[(sz*sz-1)*4+3])
+	}
+	minX, minY, maxX, maxY := sz, sz, -1, -1
+	for y := 0; y < sz; y++ {
+		for x := 0; x < sz; x++ {
+			if bgra[(y*sz+x)*4+3] >= 128 {
+				minX, maxX = min(minX, x), max(maxX, x)
+				minY, maxY = min(minY, y), max(maxY, y)
+			}
+		}
+	}
+	bw := maxX - minX + 1
+	bh := maxY - minY + 1
+	if bw < 211 || bw > 216 || bh < 211 || bh > 216 {
+		t.Fatalf("unexpected visible icon bbox %dx%d (want 82.5%%-84.5%% = 211..216px)", bw, bh)
+	}
+	if minX < 20 || minX > 22 || minY < 20 || minY > 22 {
+		t.Fatalf("unexpected outer margins (left=%d, top=%d), want ~21px", minX, minY)
+	}
+}
