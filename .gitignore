@@ -1,0 +1,9 @@
+dist/
+*.exe
+*.dmg
+*.zip
+*.log
+.DS_Store
+.env
+.idea/
+.vscode/

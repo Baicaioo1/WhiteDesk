@@ -1,0 +1,602 @@
+package host_test
+
+import (
+	"bytes"
+	"errors"
+	"image"
+	"math/rand"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"landesk/internal/codec"
+	"landesk/internal/host"
+	"landesk/internal/platform"
+	"landesk/internal/proto"
+	"landesk/internal/viewer"
+)
+
+// ---- fakes ----
+
+type fakeScreen struct {
+	mu  sync.Mutex
+	pix []byte
+	w   int
+	h   int
+}
+
+func (f *fakeScreen) Monitors() ([]proto.Monitor, error) {
+	return []proto.Monitor{{X: 0, Y: 0, W: f.w, H: f.h, Primary: true}, {X: f.w, Y: 0, W: 100, H: 80}}, nil
+}
+func (f *fakeScreen) Open(m proto.Monitor) (platform.Capturer, error) {
+	return &fakeCap{s: f, m: m, buf: make([]byte, m.W*m.H*4)}, nil
+}
+
+type fakeCap struct {
+	s   *fakeScreen
+	m   proto.Monitor
+	buf []byte
+}
+
+func (c *fakeCap) Capture() (*platform.Frame, error) {
+	if c.m.W == c.s.w {
+		c.s.mu.Lock()
+		copy(c.buf, c.s.pix)
+		c.s.mu.Unlock()
+	}
+	return &platform.Frame{W: c.m.W, H: c.m.H, Pix: c.buf}, nil
+}
+func (c *fakeCap) Close() {}
+
+type fakeInput struct {
+	mu      sync.Mutex
+	events  []string
+	onPaste func()
+}
+
+func (f *fakeInput) add(s string) { f.mu.Lock(); f.events = append(f.events, s); f.mu.Unlock() }
+func (f *fakeInput) MouseMove(x, y int) {
+	f.add("move")
+	if x == 150 && y == 40 {
+		f.add("move-ok")
+	}
+}
+func (f *fakeInput) MouseButton(b byte, d bool) { f.add("btn") }
+func (f *fakeInput) Wheel(d int, h bool)        { f.add("wheel") }
+func (f *fakeInput) Key(vk, scan uint16, e, u bool) {
+	if vk == 0x41 && scan == 0x1e && !e && u {
+		f.add("key-ok")
+	}
+	if vk == 0x56 && !u {
+		f.mu.Lock()
+		cb := f.onPaste
+		f.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+	}
+}
+func (f *fakeInput) has(s string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, e := range f.events {
+		if e == s {
+			return true
+		}
+	}
+	return false
+}
+
+type fakeClip struct {
+	ch  chan platform.ClipContent
+	mu  sync.Mutex
+	cur platform.ClipContent
+	set []platform.ClipContent
+}
+
+func newFakeClip() *fakeClip                             { return &fakeClip{ch: make(chan platform.ClipContent, 8)} }
+func (f *fakeClip) Updates() <-chan platform.ClipContent { return f.ch }
+func (f *fakeClip) Read() (platform.ClipContent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cur, nil
+}
+func (f *fakeClip) Set(c platform.ClipContent) error {
+	f.mu.Lock()
+	f.cur = c
+	f.set = append(f.set, c)
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeClip) setLocalOnly(c platform.ClipContent) {
+	f.mu.Lock()
+	f.cur = c
+	f.mu.Unlock()
+}
+func (f *fakeClip) Close() {}
+func (f *fakeClip) last() (platform.ClipContent, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.set) == 0 {
+		return platform.ClipContent{}, false
+	}
+	return f.set[len(f.set)-1], true
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
+
+func TestEndToEnd(t *testing.T) {
+	tmp := t.TempDir()
+	scr := &fakeScreen{w: 300, h: 200}
+	scr.pix = make([]byte, scr.w*scr.h*4)
+	rand.Read(scr.pix)
+	in := &fakeInput{}
+	hclip := newFakeClip()
+	srv := &host.Server{Password: "secret", Name: "pc2", InboxDir: filepath.Join(tmp, "inbox"), TempDir: filepath.Join(tmp, "htmp"),
+		Screen: scr, Input: in, Clip: hclip, Logf: t.Logf}
+	ln := newMemListener()
+	if err := srv.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// wrong password
+	if _, err := viewer.Connect(viewer.Options{Addr: ln.Addr().String(), Password: "nope"}, viewer.Callbacks{}); err != proto.ErrBadPassword {
+		t.Fatalf("expected bad password, got %v", err)
+	}
+
+	vclip := newFakeClip()
+	// Pre-populate clipboard text copied BEFORE opening the connection!
+	vclip.setLocalOnly(platform.ClipContent{Text: "连接前已复制的文本", HasText: true})
+	var mu sync.Mutex
+	frames := 0
+	var statuses []string
+	sess, err := viewer.Connect(viewer.Options{
+		Addr: ln.Addr().String(), Password: "secret",
+		Video:   proto.VideoSettings{Monitor: -1, Mode: proto.ModeAuto, FPS: 60},
+		TempDir: filepath.Join(tmp, "vtmp"), AutoLimit: 1 << 30, Clip: vclip,
+	}, viewer.Callbacks{
+		Frame:  func(d []image.Rectangle) { mu.Lock(); frames++; mu.Unlock() },
+		Status: func(s string) { mu.Lock(); statuses = append(statuses, s); mu.Unlock(); t.Log("status:", s) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if sess.Host.Name != "pc2" {
+		t.Fatal("host info")
+	}
+
+	// screen arrives and converges to a lossless copy (auto mode refines)
+	waitFor(t, "lossless screen", func() bool {
+		eq := false
+		sess.WithFrame(func(fb []byte, w, h int) {
+			if w != scr.w || h != scr.h {
+				return
+			}
+			scr.mu.Lock()
+			eq = sameRGB(fb, scr.pix)
+			scr.mu.Unlock()
+		})
+		return eq
+	})
+
+	// change part of the screen and wait for convergence
+	scr.mu.Lock()
+	for i := 0; i < 4000; i++ {
+		scr.pix[i] = 7
+	}
+	scr.mu.Unlock()
+	waitFor(t, "updated screen", func() bool {
+		eq := false
+		sess.WithFrame(func(fb []byte, w, h int) {
+			scr.mu.Lock()
+			eq = sameRGB(fb, scr.pix)
+			scr.mu.Unlock()
+		})
+		return eq
+	})
+
+	// switch monitor
+	vs := sess.Settings()
+	vs.Monitor = 1
+	sess.SetVideo(vs)
+	waitFor(t, "monitor switch", func() bool { i := sess.Info(); return i.Current == 1 && i.W == 100 })
+
+	// input: (50,40) on monitor 1 at X=300 -> host (350,40)? monitor 1 X = 300
+	sess.MouseMove(-150, 40) // 300-150 = 150
+	sess.MouseButton(proto.BtnLeft, true)
+	sess.Wheel(120, false)
+	sess.Key(0x41, 0x1e, false, true)
+	waitFor(t, "input", func() bool { return in.has("move-ok") && in.has("btn") && in.has("wheel") && in.has("key-ok") })
+
+	// Initial clipboard text copied BEFORE connect must auto-sync to host!
+	waitFor(t, "initial pre-connect clip text", func() bool { c, ok := hclip.last(); return ok && c.Text == "连接前已复制的文本" })
+
+	// Just-in-time Ctrl+V sync: copying text locally without firing Updates()
+	// and immediately pressing V key-down must update host clipboard BEFORE paste keystroke!
+	pastedText := ""
+	var pasteMu sync.Mutex
+	in.mu.Lock()
+	in.onPaste = func() {
+		if c, ok := hclip.last(); ok {
+			pasteMu.Lock()
+			pastedText = c.Text
+			pasteMu.Unlock()
+		}
+	}
+	in.mu.Unlock()
+	vclip.setLocalOnly(platform.ClipContent{Text: "即时粘贴不丢字", HasText: true})
+	sess.Key(0x56 /*VK_V*/, 0x2F, false, false)
+	sess.Key(0x56 /*VK_V*/, 0x2F, false, true)
+	waitFor(t, "just-in-time Ctrl+V clip", func() bool {
+		pasteMu.Lock()
+		defer pasteMu.Unlock()
+		return pastedText == "即时粘贴不丢字"
+	})
+
+	// clipboard text: viewer -> host
+	vclip.ch <- platform.ClipContent{Text: "你好 LAN", HasText: true}
+	waitFor(t, "host clip text", func() bool { c, ok := hclip.last(); return ok && c.Text == "你好 LAN" })
+	// echo suppression: host reports the same content back; it must not be resent
+	hclip.ch <- platform.ClipContent{Text: "你好 LAN", HasText: true}
+	// clipboard image host -> viewer
+	hclip.ch <- platform.ClipContent{DIB: []byte{1, 2, 3, 4}}
+	waitFor(t, "viewer clip dib", func() bool { c, ok := vclip.last(); return ok && bytes.Equal(c.DIB, []byte{1, 2, 3, 4}) })
+	vclip.mu.Lock()
+	for _, c := range vclip.set {
+		if c.Text == "你好 LAN" {
+			t.Fatal("echoed clipboard back to viewer")
+		}
+	}
+	vclip.mu.Unlock()
+
+	// drag & drop upload of a folder + file
+	// drag & drop upload of a folder + file straight to the folder under the cursor (without touching host clipboard!)
+	dropTarget := filepath.Join(tmp, "explorer_folder")
+	os.MkdirAll(dropTarget, 0o755)
+	srv.DropResolver = func(x, y int, fallback string) string {
+		if x == 350 && y == 40 { // monitor 1 starts at X=300, drop at (50, 40) -> (350, 40)
+			return dropTarget
+		}
+		return fallback
+	}
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(filepath.Join(src, "dir", "sub", "empty"), 0o755)
+	big := make([]byte, 3<<20+17)
+	rand.Read(big)
+	os.WriteFile(filepath.Join(src, "dir", "sub", "big.bin"), big, 0o644)
+	os.WriteFile(filepath.Join(src, "a.txt"), []byte("hello"), 0o644)
+	os.WriteFile(filepath.Join(dropTarget, "a.txt"), []byte("existing"), 0o644)
+	if err := sess.UploadDrop([]string{filepath.Join(src, "dir"), filepath.Join(src, "a.txt")}, 50, 40, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dropTarget, "dir", "sub", "big.bin"))
+	if !bytes.Equal(got, big) {
+		t.Fatal("big file mismatch")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dropTarget, "a (1).txt")); string(b) != "hello" {
+		t.Fatal("conflict rename failed")
+	}
+	if st, err := os.Stat(filepath.Join(dropTarget, "dir", "sub", "empty")); err != nil || !st.IsDir() {
+		t.Fatal("empty dir missing")
+	}
+	c, _ := hclip.last()
+	if len(c.Files) != 0 {
+		t.Fatalf("drag-drop must not overwrite host clipboard, got: %v", c.Files)
+	}
+
+	// host copies files -> viewer downloads and sets its clipboard
+	hsrc := filepath.Join(tmp, "hostfiles")
+	os.MkdirAll(hsrc, 0o755)
+	os.WriteFile(filepath.Join(hsrc, "report.docx"), big[:12345], 0o644)
+	hclip.ch <- platform.ClipContent{Files: []string{filepath.Join(hsrc, "report.docx")}}
+	waitFor(t, "viewer clip files", func() bool { c, ok := vclip.last(); return ok && len(c.Files) == 1 })
+	vc, _ := vclip.last()
+	if b, _ := os.ReadFile(vc.Files[0]); !bytes.Equal(b, big[:12345]) {
+		t.Fatal("downloaded content mismatch")
+	}
+	// the viewer clipboard now reports those files; they must not bounce back
+	vclip.ch <- platform.ClipContent{Files: vc.Files}
+
+	// viewer copies files -> auto upload to host clipboard
+	os.WriteFile(filepath.Join(src, "clip.txt"), []byte("clip"), 0o644)
+	vclip.ch <- platform.ClipContent{Files: []string{filepath.Join(src, "clip.txt")}}
+	waitFor(t, "host clip files", func() bool {
+		c, ok := hclip.last()
+		return ok && len(c.Files) == 1 && filepath.Base(c.Files[0]) == "clip.txt"
+	})
+
+	mu.Lock()
+	t.Logf("frames received: %d", frames)
+	mu.Unlock()
+}
+
+type fakeH264Screen struct {
+	fakeScreen
+}
+
+func (f *fakeH264Screen) OpenH264(m proto.Monitor, fps, bitrate int) (platform.H264Capturer, error) {
+	return &fakeH264Cap{w: m.W &^ 1, h: m.H &^ 1}, nil
+}
+
+type fakeH264Cap struct {
+	w, h int
+	seq  byte
+}
+
+func (c *fakeH264Cap) NextPacket(waitMs int, forceIDR bool) ([]byte, bool, float64, float64, error) {
+	c.seq++
+	return []byte{0, 0, 0, 1, c.seq}, forceIDR || c.seq == 1, 0.5, 0.8, nil
+}
+func (c *fakeH264Cap) SetRate(fps, bitrate int) {}
+func (c *fakeH264Cap) Method() string           { return "NVENC" }
+func (c *fakeH264Cap) Size() (int, int)         { return c.w, c.h }
+func (c *fakeH264Cap) Close()                   {}
+
+type fakeSink struct {
+	mu      sync.Mutex
+	w, h    int
+	frames  int
+	keys    int
+	failOne bool
+}
+
+func (s *fakeSink) Configure(w, h int) error {
+	s.mu.Lock()
+	s.w, s.h = w, h
+	s.mu.Unlock()
+	return nil
+}
+func (s *fakeSink) DecodeAndPresent(au []byte, key bool) (float64, float64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failOne {
+		s.failOne = false
+		return 0, 0, os.ErrInvalid
+	}
+	s.frames++
+	if key {
+		s.keys++
+	}
+	return 0.6, 0.2, nil
+}
+func (s *fakeSink) Close() {}
+
+func TestH264StreamAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	scr := &fakeH264Screen{fakeScreen: fakeScreen{w: 1920, h: 1080, pix: make([]byte, 1920*1080*4)}}
+	srv := &host.Server{
+		Password: "pw", Name: "gpu-pc", InboxDir: tmp, TempDir: tmp,
+		Screen: scr, Input: &fakeInput{},
+	}
+	ln := newMemListener()
+	if err := srv.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	var presented int
+	var pmu sync.Mutex
+	sess, err := viewer.Connect(viewer.Options{
+		Addr: ln.Addr().String(), Password: "pw",
+		Video: proto.VideoSettings{Monitor: 0, Mode: proto.ModeAuto, FPS: 120},
+	}, viewer.Callbacks{
+		H264Presented: func(ms float64) { pmu.Lock(); presented++; pmu.Unlock() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	sink := &fakeSink{failOne: true} // trigger IDR recovery once
+	sess.SetH264Sink(sink)
+
+	waitFor(t, "H.264 frames + IDR recovery", func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		return sink.w == 1920 && sink.frames >= 5 && sink.keys >= 1
+	})
+
+	// Switch dynamically to lossless tile mode and verify fallback frames arrive.
+	sess.SetVideo(proto.VideoSettings{Monitor: 0, Mode: proto.ModeLossless, FPS: 60})
+	waitFor(t, "lossless tile fallback", func() bool {
+		ok := false
+		sess.WithFrame(func(fb []byte, w, h int) { ok = len(fb) == 1920*1080*4 })
+		return ok
+	})
+}
+
+func sameRGB(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i += 4 {
+		if a[i] != b[i] || a[i+1] != b[i+1] || a[i+2] != b[i+2] {
+			return false
+		}
+	}
+	return true
+}
+
+func BenchmarkEncode1080p(b *testing.B) {
+	w, h := 1920, 1080
+	pix := make([]byte, w*h*4)
+	// desktop-like content: flat areas with some noise
+	for i := range pix {
+		if (i/4)%37 < 3 {
+			pix[i] = byte(rand.Intn(256))
+		} else {
+			pix[i] = 200
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		enc := codec.NewEncoder(w, h, proto.ModeBalanced)
+		out, _ := enc.Encode(pix, false)
+		b.SetBytes(int64(len(out)))
+	}
+}
+
+func TestControllerIdentityAndPowerCommand(t *testing.T) {
+	tmp := t.TempDir()
+	scr := &fakeScreen{w: 160, h: 120, pix: make([]byte, 160*120*4)}
+
+	var mu sync.Mutex
+	var lastCtrls []string
+	var powerActions []string
+
+	srv := &host.Server{
+		Password: "secret",
+		Name:     "Office-PC",
+		DeviceID: "aabbccddeeff",
+		InboxDir: tmp,
+		TempDir:  tmp,
+		Screen:   scr,
+		Input:    &fakeInput{},
+		OnControllers: func(names []string) {
+			mu.Lock()
+			lastCtrls = append([]string(nil), names...)
+			mu.Unlock()
+		},
+		PowerAction: func(action string) error {
+			mu.Lock()
+			powerActions = append(powerActions, action)
+			mu.Unlock()
+			return nil
+		},
+	}
+	ln := newMemListener()
+	if err := srv.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// Connect with explicit ClientName and ClientID.
+	sess, err := viewer.Connect(viewer.Options{
+		Addr:       ln.Addr().String(),
+		Password:   "secret",
+		ClientName: "My-MacBook",
+		ClientID:   "112233445566",
+		Video:      proto.VideoSettings{Monitor: 0, Mode: proto.ModeBalanced, FPS: 30},
+	}, viewer.Callbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Host.DeviceID != "aabbccddeeff" || sess.Host.Name != "Office-PC" {
+		t.Fatalf("unexpected HostInfo: %+v", sess.Host)
+	}
+
+	waitFor(t, "controller identity reported to host", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range lastCtrls {
+			if strings.Contains(c, "My-MacBook") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Live host rename updates subsequent HostInfo.
+	srv.SetName("Studio-PC")
+
+	// Disconnecting clears controller list.
+	sess.Close()
+	waitFor(t, "controller cleared after disconnect", func() bool {
+		return len(srv.Controllers()) == 0
+	})
+
+	// Wrong password must fail power command without invoking PowerAction.
+	if err := viewer.SendPowerCommand(ln.Addr().String(), "wrong", "reboot", "My-MacBook"); err != proto.ErrBadPassword {
+		t.Fatalf("expected ErrBadPassword, got %v", err)
+	}
+	mu.Lock()
+	if len(powerActions) != 0 {
+		mu.Unlock()
+		t.Fatalf("power action should not fire on bad password: %v", powerActions)
+	}
+	mu.Unlock()
+
+	// Authenticated reboot and shutdown commands invoke PowerAction.
+	if err := viewer.SendPowerCommand(ln.Addr().String(), "secret", "reboot", "My-MacBook"); err != nil {
+		t.Fatalf("reboot power command failed: %v", err)
+	}
+	if err := viewer.SendPowerCommand(ln.Addr().String(), "secret", "shutdown", "My-MacBook"); err != nil {
+		t.Fatalf("shutdown power command failed: %v", err)
+	}
+
+	waitFor(t, "reboot and shutdown executed", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(powerActions) == 2 && powerActions[0] == "reboot" && powerActions[1] == "shutdown"
+	})
+
+	// When the controlled host stops remote control (srv.Close), connected viewers
+	// must receive proto.ErrHostExited immediately so they close and alert cleanly.
+	var closedMu sync.Mutex
+	var closedErr error
+	var closedFired bool
+	sess2, err := viewer.Connect(viewer.Options{
+		Addr:       ln.Addr().String(),
+		Password:   "secret",
+		ClientName: "My-MacBook",
+		Video:      proto.VideoSettings{Monitor: 0, Mode: proto.ModeBalanced, FPS: 30},
+	}, viewer.Callbacks{
+		Closed: func(e error) {
+			closedMu.Lock()
+			closedErr = e
+			closedFired = true
+			closedMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess2.Close()
+
+	waitFor(t, "second session registered on host", func() bool {
+		return len(srv.Controllers()) == 1
+	})
+	srv.Close()
+
+	waitFor(t, "viewer notified with ErrHostExited on srv.Close", func() bool {
+		closedMu.Lock()
+		defer closedMu.Unlock()
+		return closedFired && errors.Is(closedErr, proto.ErrHostExited)
+	})
+}
+
+func TestListenAutoFallbackWhenPortBusy(t *testing.T) {
+	// Occupy an ephemeral port to simulate another local app (e.g. Clash) holding the preferred port.
+	busy, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	busyPort := busy.Addr().(*net.TCPAddr).Port
+
+	srv := &host.Server{Password: "secret", Name: "Mac-Host", InboxDir: t.TempDir(), TempDir: t.TempDir()}
+	gotPort, err := srv.ListenAuto(busyPort)
+	if err != nil {
+		t.Fatalf("ListenAuto failed when preferred port %d was busy: %v", busyPort, err)
+	}
+	defer srv.Close()
+	if gotPort == busyPort || gotPort <= 0 {
+		t.Fatalf("expected fallback port different from busy port %d, got %d", busyPort, gotPort)
+	}
+}

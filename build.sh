@@ -1,0 +1,100 @@
+#!/bin/sh
+# Build WhiteDesk for Windows (dist/WhiteDesk.exe) and macOS Universal App + DMG/ZIP installers.
+set -e
+cd "$(dirname "$0")"
+
+VERSION="${VERSION:-1.1.0}"
+
+if [ ! -f rsrc_windows_amd64.syso ] || [ ! -f assets/AppIcon.icns ] || [ ! -f assets/icon.png ] || [ scripts/gen_icon.py -nt rsrc_windows_amd64.syso ] || [ scripts/gen_icon.py -nt assets/AppIcon.icns ] || [ scripts/gen_icon.py -nt assets/icon.png ]; then
+    python3 scripts/gen_icon.py
+fi
+
+mkdir -p dist
+rm -f dist/landesk.exe
+
+# 1. Windows x64 single-file executable
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w" -o dist/WhiteDesk.exe .
+echo "built dist/WhiteDesk.exe"
+
+# 2. macOS Universal (.app bundle + .dmg + .zip for Apple Silicon arm64 + Intel x86_64)
+if [ "$(uname -s)" = "Darwin" ]; then
+    APP="dist/WhiteDesk.app"
+    rm -rf "$APP" dist/WhiteDesk-macOS.zip dist/WhiteDesk-macOS-Universal.zip dist/WhiteDesk-macOS-Universal.dmg
+    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+    MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+        go build -trimpath -ldflags "-s -w" -o "$APP/Contents/MacOS/WhiteDesk_arm64" .
+    MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
+        go build -trimpath -ldflags "-s -w" -o "$APP/Contents/MacOS/WhiteDesk_amd64" .
+
+    lipo -create -output "$APP/Contents/MacOS/WhiteDesk" \
+        "$APP/Contents/MacOS/WhiteDesk_arm64" \
+        "$APP/Contents/MacOS/WhiteDesk_amd64"
+    rm -f "$APP/Contents/MacOS/WhiteDesk_arm64" "$APP/Contents/MacOS/WhiteDesk_amd64"
+
+    cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+    printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+    cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>WhiteDesk</string>
+	<key>CFBundleDisplayName</key>
+	<string>WhiteDesk</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.whitedesk.app</string>
+	<key>CFBundleVersion</key>
+	<string>${VERSION}</string>
+	<key>CFBundleShortVersionString</key>
+	<string>${VERSION}</string>
+	<key>CFBundleExecutable</key>
+	<string>WhiteDesk</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.3</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>WhiteDesk 需要屏幕录制权限，以便局域网内的其他电脑远程查看此 Mac 的桌面。</string>
+</dict>
+</plist>
+PLIST
+
+    SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}')
+    if [ -n "$SIGN_ID" ]; then
+        codesign --force --deep --sign "$SIGN_ID" "$APP" >/dev/null 2>&1 || codesign --force --deep --identifier com.whitedesk.app --sign - "$APP" >/dev/null 2>&1 || true
+    else
+        codesign --force --deep --identifier com.whitedesk.app --sign - "$APP" >/dev/null 2>&1 || true
+    fi
+    touch "$APP"
+
+    ditto -c -k --sequesterRsrc --keepParent "$APP" dist/WhiteDesk-macOS-Universal.zip
+
+    DMG_STAGE=$(mktemp -d)
+    trap 'rm -rf "$DMG_STAGE"' EXIT
+    cp -R "$APP" "$DMG_STAGE/"
+    ln -s /Applications "$DMG_STAGE/Applications"
+
+    i=0
+    while [ "$i" -lt 3 ]; do
+        if hdiutil create -volname "WhiteDesk" -srcfolder "$DMG_STAGE" -ov -format UDZO dist/WhiteDesk-macOS-Universal.dmg; then
+            break
+        fi
+        i=$((i + 1))
+        if [ "$i" -ge 3 ]; then
+            echo "hdiutil create failed after 3 attempts" >&2
+            exit 1
+        fi
+        sleep 2
+    done
+
+    echo "built dist/WhiteDesk.app, dist/WhiteDesk-macOS-Universal.dmg and dist/WhiteDesk-macOS-Universal.zip (Universal arm64+x86_64)"
+fi
