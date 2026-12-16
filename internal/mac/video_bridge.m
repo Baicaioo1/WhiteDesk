@@ -314,6 +314,24 @@ static void wd_vt_encode_cb(void *outputCallbackRefCon, void *sourceFrameRefCon,
     [self->_encCond unlock];
 }
 
+static CFDataRef wd_srgb_icc_plist(void) {
+    static CFDataRef cached = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (cs) {
+            CFPropertyListRef plist = CGColorSpaceCopyPropertyList(cs);
+            if (plist && CFGetTypeID(plist) == CFDataGetTypeID()) {
+                cached = (CFDataRef)plist;
+            } else {
+                if (plist) CFRelease(plist);
+            }
+            CGColorSpaceRelease(cs);
+        }
+    });
+    return cached;
+}
+
 @implementation WDH264StreamDelegate
 
 - (void)applyVTRates {
@@ -321,6 +339,11 @@ static void wd_vt_encode_cb(void *outputCallbackRefCon, void *sourceFrameRefCon,
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+    // Tag H.264 VUI explicitly as BT.709 + IEC sRGB (1-13-1) so macOS/Windows decoders
+    // never fall back to BT.601 or Apple's 1.96 QuickTime gamma curve.
+    VTSessionSetProperty(_vt, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+    VTSessionSetProperty(_vt, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB);
+    VTSessionSetProperty(_vt, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
 
     int br = _bitrate > 0 ? _bitrate : 38000000;
     CFNumberRef avgNum = CFNumberCreate(NULL, kCFNumberIntType, &br);
@@ -450,7 +473,15 @@ void *wd_h264cap_open(uint32_t display_id, int width, int height, int fps, int b
         SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
         cfg.width = (size_t)width;
         cfg.height = (size_t)height;
-        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        // Capture SDR sRGB BGRA so ScreenCaptureKit color-manages P3/XDR displays to
+        // canonical sRGB before VideoToolbox converts to BT.709 NV12 (1-13-1 VUI).
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+        cfg.colorSpaceName = kCGColorSpaceSRGB;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+        if (@available(macOS 15.0, *)) {
+            cfg.captureDynamicRange = SCCaptureDynamicRangeSDR;
+        }
+#endif
         cfg.showsCursor = NO;
         cfg.queueDepth = 3;
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
@@ -561,6 +592,13 @@ int wd_h264cap_next(void *handle, int wait_ms, int force_idr,
         cap->_encDone = NO;
         cap->_encLen = 0;
         [cap->_encCond unlock];
+
+        if (!CVBufferGetAttachment(pix, kCVImageBufferColorPrimariesKey, NULL)) {
+            CVBufferSetAttachment(pix, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+        }
+        if (!CVBufferGetAttachment(pix, kCVImageBufferTransferFunctionKey, NULL)) {
+            CVBufferSetAttachment(pix, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
+        }
 
         OSStatus st = VTCompressionSessionEncodeFrame(
             cap->_vt, pix, pts, dur,
@@ -678,6 +716,12 @@ void *wd_bgracap_open(uint32_t display_id, int width, int height, char *err_buf,
         cfg.width = (size_t)width;
         cfg.height = (size_t)height;
         cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+        cfg.colorSpaceName = kCGColorSpaceSRGB;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+        if (@available(macOS 15.0, *)) {
+            cfg.captureDynamicRange = SCCaptureDynamicRangeSDR;
+        }
+#endif
         cfg.showsCursor = NO;
         cfg.queueDepth = 3;
         cfg.minimumFrameInterval = CMTimeMake(1, 60);
@@ -927,8 +971,33 @@ int wd_h264sink_decode(void *handle, const uint8_t *au, int au_len,
                 NULL, 2, paramPtrs, paramLens, 4, &sink->_fmt);
             if (fst != noErr || !sink->_fmt) return -1;
 
+            // If incoming SPS omits VUI color tags (e.g. Windows NVENC or legacy builds),
+            // patch the format description to BT.709 + IEC sRGB (1-13-1) so VideoToolbox
+            // never guesses SMPTE_C / BT.601 or Apple 1.96 gamma.
+            if (!CMFormatDescriptionGetExtension(sink->_fmt, kCMFormatDescriptionExtension_ColorPrimaries) ||
+                !CMFormatDescriptionGetExtension(sink->_fmt, kCMFormatDescriptionExtension_TransferFunction) ||
+                !CMFormatDescriptionGetExtension(sink->_fmt, kCMFormatDescriptionExtension_YCbCrMatrix)) {
+                CFDictionaryRef origExts = CMFormatDescriptionGetExtensions(sink->_fmt);
+                NSMutableDictionary *exts = [((__bridge NSDictionary *)origExts ?: @{}) mutableCopy];
+                if (!exts[(__bridge NSString *)kCMFormatDescriptionExtension_ColorPrimaries]) {
+                    exts[(__bridge NSString *)kCMFormatDescriptionExtension_ColorPrimaries] = (__bridge NSString *)kCVImageBufferColorPrimaries_ITU_R_709_2;
+                }
+                if (!exts[(__bridge NSString *)kCMFormatDescriptionExtension_TransferFunction]) {
+                    exts[(__bridge NSString *)kCMFormatDescriptionExtension_TransferFunction] = (__bridge NSString *)kCVImageBufferTransferFunction_sRGB;
+                }
+                if (!exts[(__bridge NSString *)kCMFormatDescriptionExtension_YCbCrMatrix]) {
+                    exts[(__bridge NSString *)kCMFormatDescriptionExtension_YCbCrMatrix] = (__bridge NSString *)kCVImageBufferYCbCrMatrix_ITU_R_709_2;
+                }
+                CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(sink->_fmt);
+                CMVideoFormatDescriptionRef patchedFmt = NULL;
+                if (CMVideoFormatDescriptionCreate(NULL, kCMVideoCodecType_H264, dims.width, dims.height, (__bridge CFDictionaryRef)exts, &patchedFmt) == noErr && patchedFmt) {
+                    CFRelease(sink->_fmt);
+                    sink->_fmt = patchedFmt;
+                }
+            }
+
             NSDictionary *dstAttrs = @{
-                (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
                 (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
             };
             VTDecompressionOutputCallbackRecord cbRec = { wd_vt_decode_cb, (__bridge void *)sink };
@@ -936,6 +1005,11 @@ int wd_h264sink_decode(void *handle, const uint8_t *au, int au_len,
                 NULL, sink->_fmt, NULL, (__bridge CFDictionaryRef)dstAttrs, &cbRec, &sink->_vt);
             if (vst != noErr || !sink->_vt) return -1;
             VTSessionSetProperty(sink->_vt, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+            VTSessionSetProperty(sink->_vt, kVTDecompressionPropertyKey_PixelTransferProperties,
+                (__bridge CFDictionaryRef)@{
+                    (__bridge NSString *)kVTPixelTransferPropertyKey_DestinationColorPrimaries: (__bridge NSString *)kCVImageBufferColorPrimaries_ITU_R_709_2,
+                    (__bridge NSString *)kVTPixelTransferPropertyKey_DestinationTransferFunction: (__bridge NSString *)kCVImageBufferTransferFunction_sRGB,
+                });
         }
 
         if (!sink->_vt || !sink->_fmt || avcc.length == 0) {
@@ -976,6 +1050,15 @@ int wd_h264sink_decode(void *handle, const uint8_t *au, int au_len,
             dispatch_async(dispatch_get_main_queue(), ^{
                 IOSurfaceRef surf = CVPixelBufferGetIOSurface(pix);
                 if (surf) {
+                    CFTypeRef existingCS = IOSurfaceCopyValue(surf, kIOSurfaceColorSpace);
+                    if (existingCS) {
+                        CFRelease(existingCS);
+                    } else {
+                        CFDataRef icc = wd_srgb_icc_plist();
+                        if (icc) {
+                            IOSurfaceSetValue(surf, kIOSurfaceColorSpace, icc);
+                        }
+                    }
                     // Hold IOSurface use-count + CVPixelBuffer retain while displayed
                     // so VideoToolbox's pool never overwrites the live surface mid-scanout!
                     IOSurfaceIncrementUseCount(surf);
@@ -1012,5 +1095,212 @@ void wd_h264sink_close(void *handle) {
     @autoreleasepool {
         WDH264DecoderSink *sink = (__bridge_transfer WDH264DecoderSink *)handle;
         [sink resetSession];
+    }
+}
+
+// ---- H.264 Color Mapping Self-Test ----
+
+@interface WDH264ColorTestCap : NSObject {
+@public
+    NSData *sps;
+    NSData *pps;
+    NSData *annexB;
+}
+@end
+
+@implementation WDH264ColorTestCap
+@end
+
+static void wd_color_test_enc_cb(void *ref, void *src, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
+    WDH264ColorTestCap *out = (__bridge WDH264ColorTestCap *)ref;
+    if (!out || status != noErr || !sb) return;
+    CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sb);
+    const uint8_t *sps = NULL, *pps = NULL;
+    size_t spsLen = 0, ppsLen = 0;
+    if (fmt) {
+        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, &sps, &spsLen, NULL, NULL);
+        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 1, &pps, &ppsLen, NULL, NULL);
+        if (sps && spsLen > 0) out->sps = [NSData dataWithBytes:sps length:spsLen];
+        if (pps && ppsLen > 0) out->pps = [NSData dataWithBytes:pps length:ppsLen];
+    }
+    CMBlockBufferRef blk = CMSampleBufferGetDataBuffer(sb);
+    size_t totalLen = 0;
+    char *dataPtr = NULL;
+    if (!blk || CMBlockBufferGetDataPointer(blk, 0, NULL, &totalLen, &dataPtr) != kCMBlockBufferNoErr || !dataPtr) return;
+
+    NSMutableData *buf = [NSMutableData dataWithCapacity:totalLen + 128];
+    static const uint8_t sc[4] = {0, 0, 0, 1};
+    if (out->sps) { [buf appendBytes:sc length:4]; [buf appendData:out->sps]; }
+    if (out->pps) { [buf appendBytes:sc length:4]; [buf appendData:out->pps]; }
+    size_t off = 0;
+    while (off + 4 <= totalLen) {
+        uint32_t nl = ((uint32_t)(uint8_t)dataPtr[off] << 24) |
+                      ((uint32_t)(uint8_t)dataPtr[off+1] << 16) |
+                      ((uint32_t)(uint8_t)dataPtr[off+2] << 8) |
+                      (uint32_t)(uint8_t)dataPtr[off+3];
+        off += 4;
+        if (nl == 0 || off + nl > totalLen) break;
+        [buf appendBytes:sc length:4];
+        [buf appendBytes:dataPtr + off length:nl];
+        off += nl;
+    }
+    out->annexB = buf;
+}
+
+static int wd_encode_bars_and_verify(BOOL tagVUI, char *err_buf, size_t err_cap) {
+    const int W = 256, H = 128;
+    static const uint8_t bars[6][3] = {
+        {0, 0, 0},
+        {128, 128, 128},
+        {255, 255, 255},
+        {230, 50, 40},
+        {52, 199, 89},
+        {10, 132, 255},
+    };
+
+    WDH264ColorTestCap *cap = [[WDH264ColorTestCap alloc] init];
+    VTCompressionSessionRef enc = NULL;
+    NSDictionary *encSpec = @{ (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES };
+    OSStatus st = VTCompressionSessionCreate(NULL, W, H, kCMVideoCodecType_H264,
+        (__bridge CFDictionaryRef)encSpec, NULL, NULL, wd_color_test_enc_cb, (__bridge void *)cap, &enc);
+    if (st != noErr || !enc) {
+        st = VTCompressionSessionCreate(NULL, W, H, kCMVideoCodecType_H264,
+            NULL, NULL, NULL, wd_color_test_enc_cb, (__bridge void *)cap, &enc);
+    }
+    if (st != noErr || !enc) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "VTCompressionSessionCreate failed (%d)", (int)st);
+        return -1;
+    }
+    VTSessionSetProperty(enc, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    VTSessionSetProperty(enc, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+    if (tagVUI) {
+        VTSessionSetProperty(enc, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+        VTSessionSetProperty(enc, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB);
+        VTSessionSetProperty(enc, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+    }
+    int br = 20000000;
+    CFNumberRef brNum = CFNumberCreate(NULL, kCFNumberIntType, &br);
+    VTSessionSetProperty(enc, kVTCompressionPropertyKey_AverageBitRate, brNum);
+    CFRelease(brNum);
+    VTCompressionSessionPrepareToEncodeFrames(enc);
+
+    CVPixelBufferRef inPB = NULL;
+    OSStatus pbSt = CVPixelBufferCreate(NULL, W, H,
+        tagVUI ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        (__bridge CFDictionaryRef)@{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &inPB);
+    if (pbSt != noErr || !inPB) {
+        VTCompressionSessionInvalidate(enc); CFRelease(enc);
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "CVPixelBufferCreate failed (%d)", (int)pbSt);
+        return -1;
+    }
+    if (tagVUI) {
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (srgb) {
+            CVBufferSetAttachment(inPB, kCVImageBufferCGColorSpaceKey, srgb, kCVAttachmentMode_ShouldPropagate);
+            CGColorSpaceRelease(srgb);
+        }
+        CVBufferSetAttachment(inPB, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(inPB, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
+        CVPixelBufferLockBaseAddress(inPB, 0);
+        uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(inPB);
+        size_t stride = CVPixelBufferGetBytesPerRow(inPB);
+        for (int y = 0; y < H; y++) {
+            uint8_t *row = base + y * stride;
+            for (int x = 0; x < W; x++) {
+                int b = (x * 6) / W;
+                row[x*4+0] = bars[b][2];
+                row[x*4+1] = bars[b][1];
+                row[x*4+2] = bars[b][0];
+                row[x*4+3] = 255;
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(inPB, 0);
+    } else {
+        // Fill exact Windows-style BT.709 video-range NV12 without VUI tags so we
+        // verify wd_h264sink_decode's missing-VUI fallback avoids BT.601 / 1.96 drift!
+        CVPixelBufferLockBaseAddress(inPB, 0);
+        uint8_t *yp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(inPB, 0);
+        size_t ys = CVPixelBufferGetBytesPerRowOfPlane(inPB, 0);
+        uint8_t *uvp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(inPB, 1);
+        size_t uvs = CVPixelBufferGetBytesPerRowOfPlane(inPB, 1);
+        for (int y = 0; y < H; y++) {
+            uint8_t *yRow = yp + y * ys;
+            uint8_t *uvRow = uvp + (y / 2) * uvs;
+            for (int x = 0; x < W; x++) {
+                int b = (x * 6) / W;
+                double rf = bars[b][0] / 255.0, gf = bars[b][1] / 255.0, bf = bars[b][2] / 255.0;
+                yRow[x] = (uint8_t)lround(16.0 + 219.0 * (0.2126 * rf + 0.7152 * gf + 0.0722 * bf));
+                if ((y & 1) == 0 && (x & 1) == 0) {
+                    uvRow[x]     = (uint8_t)lround(128.0 + 224.0 * (-0.114572 * rf - 0.385428 * gf + 0.5 * bf));
+                    uvRow[x + 1] = (uint8_t)lround(128.0 + 224.0 * (0.5 * rf - 0.454153 * gf - 0.045847 * bf));
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(inPB, 0);
+    }
+
+    VTCompressionSessionEncodeFrame(enc, inPB, CMTimeMake(0, 60), CMTimeMake(1, 60),
+        (__bridge CFDictionaryRef)@{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES}, NULL, NULL);
+    VTCompressionSessionCompleteFrames(enc, kCMTimeInvalid);
+    CVPixelBufferRelease(inPB);
+    VTCompressionSessionInvalidate(enc);
+    CFRelease(enc);
+
+    if (!cap->annexB || cap->annexB.length == 0) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "encoder produced empty Annex-B frame");
+        return -1;
+    }
+
+    void *sinkHandle = wd_h264sink_create(NULL);
+    double decMs = 0, paintMs = 0;
+    int rc = wd_h264sink_decode(sinkHandle, (const uint8_t *)cap->annexB.bytes, (int)cap->annexB.length, &decMs, &paintMs);
+    if (rc != 0) {
+        wd_h264sink_close(sinkHandle);
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "wd_h264sink_decode failed (tagVUI=%d)", tagVUI ? 1 : 0);
+        return -1;
+    }
+
+    WDH264DecoderSink *sink = (__bridge WDH264DecoderSink *)sinkHandle;
+    CVPixelBufferRef decPB = sink->_decodedPix;
+    if (!decPB || CVPixelBufferGetPixelFormatType(decPB) != kCVPixelFormatType_32BGRA) {
+        wd_h264sink_close(sinkHandle);
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "decoded pixel buffer missing or not 32BGRA");
+        return -1;
+    }
+
+    int fail = 0;
+    CVPixelBufferLockBaseAddress(decPB, kCVPixelBufferLock_ReadOnly);
+    uint8_t *dp = (uint8_t *)CVPixelBufferGetBaseAddress(decPB);
+    size_t ds = CVPixelBufferGetBytesPerRow(decPB);
+    for (int b = 0; b < 6; b++) {
+        int cx = (b * W) / 6 + W / 12;
+        uint8_t *px = dp + (H / 2) * ds + cx * 4;
+        int dr = abs((int)px[2] - (int)bars[b][0]);
+        int dg = abs((int)px[1] - (int)bars[b][1]);
+        int db = abs((int)px[0] - (int)bars[b][2]);
+        int limit = (b == 1) ? 2 : 4;
+        if (dr > limit || dg > limit || db > limit) {
+            if (err_buf && err_cap) {
+                snprintf(err_buf, err_cap, "bar %d color drift (tagVUI=%d): got RGB(%d,%d,%d) want RGB(%d,%d,%d)",
+                    b, tagVUI ? 1 : 0, px[2], px[1], px[0], bars[b][0], bars[b][1], bars[b][2]);
+            }
+            fail = -1;
+            break;
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(decPB, kCVPixelBufferLock_ReadOnly);
+    wd_h264sink_close(sinkHandle);
+    return fail;
+}
+
+int wd_mac_selftest_h264_color(char *err_buf, size_t err_cap) {
+    @autoreleasepool {
+        if (wd_encode_bars_and_verify(YES, err_buf, err_cap) != 0) {
+            return -1;
+        }
+        if (wd_encode_bars_and_verify(NO, err_buf, err_cap) != 0) {
+            return -1;
+        }
+        return 0;
     }
 }

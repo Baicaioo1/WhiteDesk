@@ -40,3 +40,9 @@ func TestAcquireSingleInstance(t *testing.T) {
 	}
 	f3.Close()
 }
+
+func TestMacH264ColorMapping(t *testing.T) {
+	if err := SelfTestH264Color(); err != nil {
+		t.Fatal(err)
+	}
+}

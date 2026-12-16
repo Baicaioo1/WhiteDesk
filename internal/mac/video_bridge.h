@@ -38,4 +38,7 @@ int   wd_h264sink_decode(void *handle, const uint8_t *au, int au_len,
                          double *out_dec_ms, double *out_paint_ms);
 void  wd_h264sink_close(void *handle);
 
+// Self-test verifying end-to-end 1-13-1 (sRGB/BT.709) H.264 encode/decode color accuracy.
+int   wd_mac_selftest_h264_color(char *err_buf, size_t err_cap);
+
 #endif

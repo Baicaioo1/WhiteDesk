@@ -59,7 +59,7 @@ jobs:
       - name: Build Windows Portable & Setup Installer
         shell: pwsh
         run: |
-          $ver = "1.1.0"
+          $ver = "1.1.1"
           if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
             $ver = "${{ github.ref_name }}".TrimStart("v")
           } elseif ("${{ github.event.inputs.version }}" -ne "") {
@@ -118,7 +118,7 @@ jobs:
 
       - name: Build macOS Universal Bundle, DMG & ZIP
         run: |
-          VER="1.1.0"
+          VER="1.1.1"
           INPUT_VER="${{ github.event.inputs.version }}"
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"

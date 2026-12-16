@@ -310,3 +310,17 @@ func (s *H264Sink) Close() {
 		s.h = nil
 	}
 }
+
+// SelfTestH264Color encodes a 6-bar sRGB reference frame with 1-13-1 VUI metadata
+// and verifies decoded 32BGRA pixels remain within strict RGB tolerance.
+func SelfTestH264Color() error {
+	var errBuf [256]C.char
+	if C.wd_mac_selftest_h264_color(&errBuf[0], 256) != 0 {
+		msg := C.GoString(&errBuf[0])
+		if msg == "" {
+			msg = "macOS H.264 color mapping self-test failed"
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
