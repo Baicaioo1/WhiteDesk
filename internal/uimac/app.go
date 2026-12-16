@@ -83,6 +83,9 @@ type appState struct {
 	stalePermAfterUpgrade bool
 	askedSCKPerm          bool
 	checkingUpdate        bool
+	updating              bool
+	updatePct             int
+	updateCancel          context.CancelFunc
 	availUpdate           *updater.ReleaseInfo
 	updateDialogOpen      bool
 	peers                 []ui.PeerRow
@@ -543,6 +546,8 @@ func goLauncherPaint(physW, physH C.int, scale C.double, focusedField C.int, pix
 	inputPerm := gApp.inputPerm
 	stalePerm := gApp.stalePermAfterUpgrade
 	checkingUpd := gApp.checkingUpdate
+	updating := gApp.updating
+	updatePct := gApp.updatePct
 	availUpd := gApp.availUpdate
 	connecting := gApp.connecting
 	hoverHit := gApp.hoverHit
@@ -584,7 +589,16 @@ func goLauncherPaint(physW, physH C.int, scale C.double, focusedField C.int, pix
 	updBorder := ui.ColSeparator
 	updFg := ui.ColTextSecond
 	updLabel := fmt.Sprintf("检查更新 · v%s", config.AppVersion)
-	if availUpd != nil {
+	if updating {
+		updBg = ui.ColBlueSoft
+		updBorder = ui.HexA(0x007AFF, 120)
+		updFg = ui.ColBlue
+		if updatePct >= 0 && updatePct < 90 {
+			updLabel = fmt.Sprintf("正在更新 %d%%…", updatePct)
+		} else {
+			updLabel = "正在安装更新…"
+		}
+	} else if availUpd != nil {
 		updBg = ui.ColBlueSoft
 		updBorder = ui.HexA(0x007AFF, 120)
 		updFg = ui.ColBlue
@@ -1409,7 +1423,7 @@ func (a *appState) startAutoUpdateCheck() {
 
 func (a *appState) checkForUpdates(manual bool) {
 	a.mu.Lock()
-	if a.checkingUpdate {
+	if a.checkingUpdate || a.updating {
 		a.mu.Unlock()
 		return
 	}
@@ -1487,7 +1501,7 @@ func (a *appState) showUpdateDialog(info *updater.ReleaseInfo, hasUpdate bool) {
 			pub = " · 发布于 " + info.PublishedAt
 		}
 		subtitle = fmt.Sprintf("当前版本 v%s  →  最新版本 v%s%s", config.AppVersion, info.Version, pub)
-		primary = "前往下载更新"
+		primary = "立即更新"
 		secondary = "稍后再说"
 	}
 
@@ -1509,7 +1523,7 @@ func (a *appState) showUpdateDialog(info *updater.ReleaseInfo, hasUpdate bool) {
 	defer C.free(unsafe.Pointer(cp))
 	defer C.free(unsafe.Pointer(csec))
 
-	downloadClicked := C.wd_ui_update_dialog(ct, cs, cn, cp, csec, &autoC, &suppC) != 0
+	updateClicked := C.wd_ui_update_dialog(ct, cs, cn, cp, csec, &autoC, &suppC) != 0
 	newAuto := autoC != 0
 	newSupp := suppC != 0
 	if newAuto != prevAuto || newSupp != prevSupp {
@@ -1522,18 +1536,110 @@ func (a *appState) showUpdateDialog(info *updater.ReleaseInfo, hasUpdate bool) {
 		a.logf("已更新检查设置：启动自动检查=%v，不提示更新=%v", newAuto, newSupp)
 	}
 
-	if downloadClicked {
-		target := info.DownloadURL
-		if !updater.SafeHTTPURL(target) {
-			target = info.ReleaseURL
+	if updateClicked {
+		go a.performInAppUpdate(info)
+	}
+}
+
+func (a *appState) openReleasePageFallback(info *updater.ReleaseInfo) {
+	target := updater.ReleasesPageURL
+	if info != nil && updater.SafeHTTPURL(info.ReleaseURL) {
+		target = info.ReleaseURL
+	}
+	cu := C.CString(target)
+	C.wd_ui_open_url(cu)
+	C.free(unsafe.Pointer(cu))
+}
+
+func (a *appState) setProgressUI(msg string, pct int) {
+	a.mu.Lock()
+	a.updatePct = pct
+	a.mu.Unlock()
+	cm := C.CString(msg)
+	C.wd_ui_progress_set(cm, C.int(pct))
+	C.free(unsafe.Pointer(cm))
+	C.wd_ui_invalidate()
+}
+
+func (a *appState) performInAppUpdate(info *updater.ReleaseInfo) {
+	a.mu.Lock()
+	if a.updating {
+		a.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.updating = true
+	a.updatePct = -1
+	a.updateCancel = cancel
+	a.mu.Unlock()
+
+	ct := C.CString("正在更新 WhiteDesk v" + info.Version)
+	cm := C.CString("正在准备下载更新包…")
+	C.wd_ui_progress_open(ct, cm)
+	C.free(unsafe.Pointer(ct))
+	C.free(unsafe.Pointer(cm))
+	C.wd_ui_invalidate()
+
+	progClosed := false
+	closeProg := func() {
+		if !progClosed {
+			progClosed = true
+			C.wd_ui_progress_close()
 		}
-		if !updater.SafeHTTPURL(target) {
-			target = updater.ReleasesPageURL
+	}
+	defer func() {
+		cancel()
+		closeProg()
+		a.mu.Lock()
+		a.updating = false
+		a.updatePct = 0
+		a.updateCancel = nil
+		a.mu.Unlock()
+		C.wd_ui_invalidate()
+	}()
+
+	a.logf("正在应用内下载并安装 WhiteDesk v%s…", info.Version)
+	prep, err := updater.Prepare(ctx, info, a.setProgressUI)
+	if err != nil {
+		closeProg()
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			a.logf("已取消更新")
+			return
 		}
-		cu := C.CString(target)
-		C.wd_ui_open_url(cu)
-		C.free(unsafe.Pointer(cu))
-		a.logf("已在浏览器打开 v%s 下载页面", info.Version)
+		a.logf("自动更新失败：%v", err)
+		if a.choiceDialog("自动更新失败", fmt.Sprintf("应用内更新失败：%v\n\n是否改用浏览器前往 GitHub 下载页手动下载？", err), "前往手动下载", "关闭") {
+			a.openReleasePageFallback(info)
+		}
+		return
+	}
+
+	a.setProgressUI("正在替换应用并准备重启…", 99)
+	if err := prep.ApplyAndRelaunch(nil); err != nil {
+		prep.Cleanup()
+		closeProg()
+		a.logf("替换应用失败：%v", err)
+		if a.choiceDialog("安装更新失败", fmt.Sprintf("替换应用时出错：%v\n\n是否改用浏览器前往 GitHub 下载页？", err), "前往手动下载", "关闭") {
+			a.openReleasePageFallback(info)
+		}
+		return
+	}
+
+	closeProg()
+	a.logf("✓ 已更新到 v%s，正在自动重启…", info.Version)
+	a.releaseLock()
+	C.wd_ui_quit()
+}
+
+//export goLauncherCancelUpdate
+func goLauncherCancelUpdate() {
+	if gApp == nil {
+		return
+	}
+	gApp.mu.Lock()
+	cancel := gApp.updateCancel
+	gApp.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 

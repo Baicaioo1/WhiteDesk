@@ -50,6 +50,9 @@ int  wd_ui_prompt_text(const char *title, const char *message, const char *initi
 int  wd_ui_popup_menu(const char *items_spec);
 void wd_ui_open_folder(const char *path);
 void wd_ui_open_url(const char *url);
+void wd_ui_progress_open(const char *title, const char *message);
+void wd_ui_progress_set(const char *message, int percent);
+void wd_ui_progress_close(void);
 
 // ---- Remote Viewer Window ----
 int   wd_viewer_create(int viewer_id, const char *title, int remote_w, int remote_h,
@@ -76,6 +79,7 @@ extern void goLauncherOnAddrChanged(char *new_addr);
 extern void goLauncherOnConnPwManualEdit(void);
 extern void goLauncherOnSubmitConnect(char *addr, char *pw);
 extern void goLauncherOnTrayAction(int action); // 1=toggleHost, 2=toggleAuto, 3=openInbox, 4=windowActivated, 5=checkUpdate, 6=toggleAutoUpdate, 7=toggleSuppressUpdate
+extern void goLauncherCancelUpdate(void);
 extern void goLauncherOnQuitApp(void);
 
 extern void goViewerOnMouseMove(int viewer_id, int view_x, int view_y, int view_w, int view_h);

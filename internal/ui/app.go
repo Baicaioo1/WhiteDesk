@@ -86,6 +86,7 @@ func Run() {
 	instSvcFlag := flag.Bool("install-service", false, "内部参数：安装并启动系统级守护服务")
 	uninstSvcFlag := flag.Bool("uninstall-service", false, "内部参数：卸载系统级守护服务")
 	stopSvcFlag := flag.Bool("stop-service", false, "内部参数：停止系统级守护服务")
+	postUpdateFlag := flag.Bool("post-update", false, "内部参数：应用内更新后同步升级后台服务")
 	connFlag := flag.String("connect", "", "启动后连接到指定地址 (ip[:port])")
 	pwFlag := flag.String("password", "", "连接密码 (与 --connect 一起使用)")
 	flag.Parse()
@@ -145,6 +146,13 @@ func Run() {
 			return
 		}
 	}
+	if curExe := exePath(); curExe != "" {
+		if backups, err := filepath.Glob(curExe + ".old*"); err == nil {
+			for _, b := range backups {
+				_ = os.Remove(b)
+			}
+		}
+	}
 
 	os.MkdirAll(config.TempDir(), 0o755)
 	win.EnableVisualStyles(filepath.Join(config.TempDir(), "whitedesk.manifest"), func(p, c string) error {
@@ -159,7 +167,7 @@ func Run() {
 
 	cfg := config.Load()
 	startInTray := *minFlag || *trayFlag
-	l := newLauncher(cfg, startInTray)
+	l := newLauncher(cfg, startInTray, *postUpdateFlag)
 	if *hostFlag || (startInTray && cfg.HostEnabled) {
 		l.ensureHostActive(false)
 	}

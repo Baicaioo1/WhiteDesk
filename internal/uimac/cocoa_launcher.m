@@ -63,6 +63,11 @@ static NSImage *wd_image_from_bgra(const uint8_t *bgra, int px, NSSize logicalSi
 @property (nonatomic, strong) NSMenuItem        *trayAutoUpdateItem;
 @property (nonatomic, strong) NSMenuItem        *traySuppressUpdateItem;
 
+@property (nonatomic, strong) NSWindow            *progWindow;
+@property (nonatomic, strong) NSTextField         *progLabel;
+@property (nonatomic, strong) NSProgressIndicator *progBar;
+@property (nonatomic, strong) NSButton            *progCancelBtn;
+
 @property (nonatomic, strong) NSTextField       *pwField;
 @property (nonatomic, strong) NSTextField       *addrInput;
 @property (nonatomic, strong) NSSecureTextField *connPwInput;
@@ -464,6 +469,12 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (sender == self.progWindow) {
+        if (self.progCancelBtn) self.progCancelBtn.enabled = NO;
+        if (self.progLabel) self.progLabel.stringValue = @"正在取消更新…";
+        goLauncherCancelUpdate();
+        return NO;
+    }
     if (sender == self.window && !self.quitting) {
         [self.window orderOut:nil];
         return NO;
@@ -527,6 +538,12 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
 - (void)onCheckUpdates:(id)sender               { goLauncherOnTrayAction(5); }
 - (void)onToggleAutoCheckUpdate:(id)sender      { goLauncherOnTrayAction(6); }
 - (void)onToggleSuppressUpdatePrompt:(id)sender { goLauncherOnTrayAction(7); }
+
+- (void)onCancelUpdateProgress:(id)sender {
+    if (self.progCancelBtn) self.progCancelBtn.enabled = NO;
+    if (self.progLabel) self.progLabel.stringValue = @"正在取消更新…";
+    goLauncherCancelUpdate();
+}
 
 - (void)onQuitClicked:(id)sender {
     self.quitting = YES;
@@ -936,5 +953,93 @@ void wd_ui_open_url(const char *url_str) {
         if (u) {
             [[NSWorkspace sharedWorkspace] openURL:u];
         }
+    });
+}
+
+void wd_ui_progress_open(const char *title, const char *message) {
+    NSString *t = title   ? [NSString stringWithUTF8String:title]   : @"正在更新 WhiteDesk";
+    NSString *m = message ? [NSString stringWithUTF8String:message] : @"正在准备更新…";
+    wd_main_async(^{
+        if (!g_launcher) return;
+        if (g_launcher.progWindow) {
+            g_launcher.progWindow.delegate = nil;
+            [g_launcher.progWindow orderOut:nil];
+            [g_launcher.progWindow close];
+            g_launcher.progWindow = nil;
+        }
+        NSRect rect = NSMakeRect(0, 0, 388, 126);
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
+                                                    styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        win.title = t;
+        win.delegate = g_launcher;
+        win.releasedWhenClosed = NO;
+        [win center];
+
+        NSView *cv = win.contentView;
+        NSTextField *lbl = [NSTextField labelWithString:m];
+        lbl.frame = NSMakeRect(20, 84, 348, 22);
+        lbl.font = [NSFont systemFontOfSize:12.5];
+        lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        [cv addSubview:lbl];
+
+        NSProgressIndicator *bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 56, 348, 18)];
+        bar.style = NSProgressIndicatorStyleBar;
+        bar.minValue = 0.0;
+        bar.maxValue = 100.0;
+        bar.indeterminate = YES;
+        [bar startAnimation:nil];
+        [cv addSubview:bar];
+
+        NSButton *btn = [NSButton buttonWithTitle:@"取消" target:g_launcher action:@selector(onCancelUpdateProgress:)];
+        btn.frame = NSMakeRect(284, 14, 84, 28);
+        [cv addSubview:btn];
+
+        g_launcher.progWindow = win;
+        g_launcher.progLabel = lbl;
+        g_launcher.progBar = bar;
+        g_launcher.progCancelBtn = btn;
+
+        [NSApp activateIgnoringOtherApps:YES];
+        [win makeKeyAndOrderFront:nil];
+    });
+}
+
+void wd_ui_progress_set(const char *message, int percent) {
+    NSString *m = message ? [NSString stringWithUTF8String:message] : nil;
+    wd_main_async(^{
+        if (!g_launcher || !g_launcher.progWindow) return;
+        if (m && g_launcher.progLabel) {
+            g_launcher.progLabel.stringValue = m;
+        }
+        if (g_launcher.progBar) {
+            if (percent < 0) {
+                g_launcher.progBar.indeterminate = YES;
+                [g_launcher.progBar startAnimation:nil];
+            } else {
+                if (g_launcher.progBar.indeterminate) {
+                    [g_launcher.progBar stopAnimation:nil];
+                    g_launcher.progBar.indeterminate = NO;
+                }
+                g_launcher.progBar.doubleValue = (double)percent;
+            }
+        }
+    });
+}
+
+void wd_ui_progress_close(void) {
+    wd_main_async(^{
+        if (!g_launcher || !g_launcher.progWindow) return;
+        if (g_launcher.progBar) {
+            [g_launcher.progBar stopAnimation:nil];
+        }
+        g_launcher.progWindow.delegate = nil;
+        [g_launcher.progWindow orderOut:nil];
+        [g_launcher.progWindow close];
+        g_launcher.progWindow = nil;
+        g_launcher.progLabel = nil;
+        g_launcher.progBar = nil;
+        g_launcher.progCancelBtn = nil;
     });
 }

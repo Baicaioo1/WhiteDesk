@@ -4,10 +4,15 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -30,15 +35,22 @@ type ReleaseAsset struct {
 
 // ReleaseInfo describes the latest available release on GitHub.
 type ReleaseInfo struct {
-	Version     string
-	TagName     string
-	Title       string
-	Notes       string
-	RawBody     string
-	ReleaseURL  string
-	DownloadURL string
-	PublishedAt string
+	Version        string
+	TagName        string
+	Title          string
+	Notes          string
+	RawBody        string
+	ReleaseURL     string
+	AssetName      string
+	DownloadURL    string
+	SetupAssetName string
+	SetupURL       string
+	ChecksumsURL   string
+	PublishedAt    string
 }
+
+// ProgressFunc reports in-app update progress (percent < 0 indicates indeterminate activity).
+type ProgressFunc func(stage string, percent int)
 
 type githubRelease struct {
 	TagName     string         `json:"tag_name"`
@@ -169,7 +181,7 @@ func FormatNotes(md string) string {
 
 	res := strings.TrimSpace(strings.Join(out, "\n"))
 	if res == "" {
-		return "本次更新包含性能优化与问题修复，点击“前往下载更新”即可获取最新安装包。"
+		return "本次更新包含性能优化与问题修复，点击“立即更新”即可在应用内完成升级。"
 	}
 	return res
 }
@@ -182,41 +194,263 @@ func stripInlineMD(s string) string {
 	return s
 }
 
-// SelectDownloadURL chooses the best installer asset URL for the target OS,
-// falling back to the release web page if no direct asset matches.
+// SelectDownloadURL chooses the best self-update installer asset URL for the
+// target OS, falling back to the release web page if no direct asset matches.
 func SelectDownloadURL(goos string, assets []ReleaseAsset, htmlURL string) string {
+	_, u := SelectSelfUpdateAsset(goos, assets, htmlURL)
+	return u
+}
+
+// SelectSelfUpdateAsset picks the preferred archive/executable for silent in-app
+// self-updating (macOS prefers .zip; Windows prefers standalone Portable .exe).
+func SelectSelfUpdateAsset(goos string, assets []ReleaseAsset, htmlURL string) (name, url string) {
 	switch goos {
 	case "darwin":
 		for _, a := range assets {
 			nm := strings.ToLower(a.Name)
-			if strings.HasSuffix(nm, ".dmg") && SafeHTTPURL(a.BrowserDownloadURL) {
-				return a.BrowserDownloadURL
+			if strings.Contains(nm, "macos") && strings.HasSuffix(nm, ".zip") && SafeHTTPURL(a.BrowserDownloadURL) {
+				return a.Name, a.BrowserDownloadURL
 			}
 		}
 		for _, a := range assets {
 			nm := strings.ToLower(a.Name)
-			if strings.Contains(nm, "macos") && strings.HasSuffix(nm, ".zip") && SafeHTTPURL(a.BrowserDownloadURL) {
-				return a.BrowserDownloadURL
+			if strings.HasSuffix(nm, ".zip") && SafeHTTPURL(a.BrowserDownloadURL) {
+				return a.Name, a.BrowserDownloadURL
+			}
+		}
+		for _, a := range assets {
+			nm := strings.ToLower(a.Name)
+			if strings.HasSuffix(nm, ".dmg") && SafeHTTPURL(a.BrowserDownloadURL) {
+				return a.Name, a.BrowserDownloadURL
 			}
 		}
 	case "windows":
 		for _, a := range assets {
 			nm := strings.ToLower(a.Name)
-			if strings.HasSuffix(nm, "setup.exe") && SafeHTTPURL(a.BrowserDownloadURL) {
-				return a.BrowserDownloadURL
+			if strings.Contains(nm, "portable") && strings.HasSuffix(nm, ".exe") && SafeHTTPURL(a.BrowserDownloadURL) {
+				return a.Name, a.BrowserDownloadURL
+			}
+		}
+		for _, a := range assets {
+			nm := strings.ToLower(a.Name)
+			if strings.HasSuffix(nm, ".exe") && !strings.HasSuffix(nm, "setup.exe") && SafeHTTPURL(a.BrowserDownloadURL) {
+				return a.Name, a.BrowserDownloadURL
 			}
 		}
 		for _, a := range assets {
 			nm := strings.ToLower(a.Name)
 			if strings.HasSuffix(nm, ".exe") && SafeHTTPURL(a.BrowserDownloadURL) {
-				return a.BrowserDownloadURL
+				return a.Name, a.BrowserDownloadURL
 			}
 		}
 	}
 	if SafeHTTPURL(htmlURL) {
-		return htmlURL
+		return "", htmlURL
 	}
-	return ReleasesPageURL
+	return "", ReleasesPageURL
+}
+
+func findSetupAsset(assets []ReleaseAsset) (name, url string) {
+	for _, a := range assets {
+		nm := strings.ToLower(a.Name)
+		if strings.HasSuffix(nm, "setup.exe") && SafeHTTPURL(a.BrowserDownloadURL) {
+			return a.Name, a.BrowserDownloadURL
+		}
+	}
+	return "", ""
+}
+
+func findChecksumsAsset(assets []ReleaseAsset) string {
+	for _, a := range assets {
+		nm := strings.ToLower(strings.TrimSpace(a.Name))
+		if (nm == "sha256sums.txt" || strings.HasSuffix(nm, "sha256sums.txt")) && SafeHTTPURL(a.BrowserDownloadURL) {
+			return a.BrowserDownloadURL
+		}
+	}
+	return ""
+}
+
+// ParseSHA256Sums extracts the expected 64-char lowercase hex SHA-256 digest
+// for filename from a GNU/BSD sha256sum manifest.
+func ParseSHA256Sums(content, filename string) string {
+	want := strings.ToLower(filepath.Base(strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/")))
+	if want == "" {
+		return ""
+	}
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		sum := fields[0]
+		if !isHex64(sum) {
+			continue
+		}
+		entryName := strings.TrimSpace(strings.TrimPrefix(fields[1], "*"))
+		entryBase := strings.ToLower(filepath.Base(strings.ReplaceAll(entryName, "\\", "/")))
+		if entryBase == want {
+			return strings.ToLower(sum)
+		}
+	}
+	return ""
+}
+
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// FetchExpectedSHA256 downloads checksumsURL and returns the digest for assetName.
+func FetchExpectedSHA256(ctx context.Context, checksumsURL, assetName string) (string, error) {
+	if checksumsURL == "" || assetName == "" {
+		return "", nil
+	}
+	if !SafeHTTPURL(checksumsURL) {
+		return "", fmt.Errorf("无效校验文件地址")
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(subCtx, http.MethodGet, checksumsURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "WhiteDesk/"+strings.TrimSpace(config.AppVersion))
+
+	cli := &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ResponseHeaderTimeout: 12 * time.Second,
+		},
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("获取 SHA256 校验失败 (HTTP %d)", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return "", err
+	}
+	digest := ParseSHA256Sums(string(body), assetName)
+	if digest == "" {
+		return "", fmt.Errorf("校验清单中未找到 %s", assetName)
+	}
+	return digest, nil
+}
+
+// DownloadFile downloads downloadURL to dstPath with live byte progress and
+// optional SHA-256 verification. Incomplete or mismatched files are removed.
+func DownloadFile(ctx context.Context, downloadURL, dstPath, expectedSHA256 string, onProgress func(downloaded, total int64)) error {
+	if !SafeHTTPURL(downloadURL) {
+		return fmt.Errorf("无效的更新下载地址")
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "WhiteDesk/"+strings.TrimSpace(config.AppVersion))
+
+	cli := &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ResponseHeaderTimeout: 25 * time.Second,
+		},
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载安装包失败 (HTTP %d)", resp.StatusCode)
+	}
+
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	removeOnErr := true
+	defer func() {
+		_ = f.Close()
+		if removeOnErr {
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	mw := io.MultiWriter(f, hasher)
+	total := resp.ContentLength
+	var downloaded int64
+	var lastReported int64
+	lastTick := time.Now()
+	buf := make([]byte, 32<<10)
+
+	if onProgress != nil {
+		onProgress(0, total)
+	}
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, wErr := mw.Write(buf[:n]); wErr != nil {
+				return wErr
+			}
+			downloaded += int64(n)
+			if onProgress != nil && (downloaded-lastReported >= 64<<10 || time.Since(lastTick) >= 80*time.Millisecond) {
+				onProgress(downloaded, total)
+				lastReported = downloaded
+				lastTick = time.Now()
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	if onProgress != nil {
+		onProgress(downloaded, total)
+	}
+	if total > 0 && downloaded != total {
+		return fmt.Errorf("下载不完整（%d / %d 字节）", downloaded, total)
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if expectedSHA256 != "" {
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(actual, expectedSHA256) {
+			return fmt.Errorf("安装包 SHA256 校验不匹配，已中止安装")
+		}
+	}
+	removeOnErr = false
+	return nil
+}
+
+func formatMB(n int64) string {
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
 }
 
 // CheckLatest queries GitHub Releases for the newest release and compares it
@@ -276,15 +510,21 @@ func checkLatestFromURL(ctx context.Context, endpoint, currentVersion string) (*
 		relURL = ReleasesPageURL
 	}
 
+	assetName, dlURL := SelectSelfUpdateAsset(runtime.GOOS, rel.Assets, relURL)
+	setupName, setupURL := findSetupAsset(rel.Assets)
 	info := &ReleaseInfo{
-		Version:     ver,
-		TagName:     tag,
-		Title:       title,
-		Notes:       FormatNotes(rel.Body),
-		RawBody:     rel.Body,
-		ReleaseURL:  relURL,
-		DownloadURL: SelectDownloadURL(runtime.GOOS, rel.Assets, relURL),
-		PublishedAt: pub,
+		Version:        ver,
+		TagName:        tag,
+		Title:          title,
+		Notes:          FormatNotes(rel.Body),
+		RawBody:        rel.Body,
+		ReleaseURL:     relURL,
+		AssetName:      assetName,
+		DownloadURL:    dlURL,
+		SetupAssetName: setupName,
+		SetupURL:       setupURL,
+		ChecksumsURL:   findChecksumsAsset(rel.Assets),
+		PublishedAt:    pub,
 	}
 	return info, CompareVersions(info.Version, currentVersion) > 0, nil
 }

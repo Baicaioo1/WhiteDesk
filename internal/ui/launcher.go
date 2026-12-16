@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -141,6 +142,8 @@ type launcher struct {
 	suppressEditChange bool
 	exitedPeerLabel    string
 	checkingUpdate     bool
+	updating           bool
+	updatePct          int
 	availUpdate        *updater.ReleaseInfo
 	pendUpdateInfo     *updater.ReleaseInfo
 	pendUpdateHas      bool
@@ -152,7 +155,7 @@ type launcher struct {
 func (l *launcher) s(v int) int          { return v * l.dpi / 96 }
 func (l *launcher) sf(v float64) float64 { return v * float64(l.dpi) / 96.0 }
 
-func newLauncher(cfg *config.Config, startInTray bool) *launcher {
+func newLauncher(cfg *config.Config, startInTray, postUpdate bool) *launcher {
 	pt := NewPeerTracker()
 	l := &launcher{
 		cfg:          cfg,
@@ -211,7 +214,8 @@ func newLauncher(cfg *config.Config, startInTray bool) *launcher {
 		win.ShowWindow(l.hwnd, win.SW_SHOWNORMAL)
 		win.UpdateWindow(l.hwnd)
 	}
-	if serviceNeedsBinaryUpgrade() || win.HasLegacyService() {
+	instSvc, _ := win.QueryServiceState()
+	if serviceNeedsBinaryUpgrade() || win.HasLegacyService() || (postUpdate && instSvc) {
 		go l.autoUpgradeServiceBinary()
 	}
 	go l.discoveryLoop()
@@ -391,6 +395,8 @@ func (l *launcher) paint(hwnd uintptr) {
 	peers := append([]PeerRow(nil), l.peers...)
 	logs := append([]string(nil), l.logs...)
 	checkingUpd := l.checkingUpdate
+	updating := l.updating
+	updatePct := l.updatePct
 	availUpd := l.availUpdate
 	l.mu.Unlock()
 	if l.daemonActive {
@@ -432,7 +438,16 @@ func (l *launcher) paint(hwnd uintptr) {
 
 	updBg, updBorder, updFg := ColCard, ColSeparator, ColTextSecond
 	updLabel := fmt.Sprintf("检查更新 · v%s", config.AppVersion)
-	if availUpd != nil {
+	if updating {
+		updBg = ColBlueSoft
+		updBorder = HexA(0x007AFF, 120)
+		updFg = ColBlue
+		if updatePct >= 0 && updatePct < 90 {
+			updLabel = fmt.Sprintf("正在更新 %d%%…", updatePct)
+		} else {
+			updLabel = "正在安装更新…"
+		}
+	} else if availUpd != nil {
 		updBg = ColBlueSoft
 		updBorder = HexA(0x007AFF, 120)
 		updFg = ColBlue
@@ -1138,7 +1153,7 @@ func (l *launcher) startAutoUpdateCheck() {
 
 func (l *launcher) checkForUpdates(manual bool) {
 	l.mu.Lock()
-	if l.checkingUpdate {
+	if l.checkingUpdate || l.updating {
 		l.mu.Unlock()
 		return
 	}
@@ -1236,7 +1251,7 @@ func (l *launcher) showUpdateDialog(parent uintptr, info *updater.ReleaseInfo, h
 			pub = " · 发布于 " + info.PublishedAt
 		}
 		opts.Subtitle = fmt.Sprintf("当前版本 v%s  →  最新版本 v%s%s", config.AppVersion, info.Version, pub)
-		opts.PrimaryBtn = "前往下载更新"
+		opts.PrimaryBtn = "立即更新"
 		opts.SecondaryBtn = "稍后再说"
 	}
 
@@ -1248,16 +1263,90 @@ func (l *launcher) showUpdateDialog(parent uintptr, info *updater.ReleaseInfo, h
 		l.log("已更新检查设置：启动自动检查=%v，不提示更新=%v", res.AutoCheck, res.SuppressPrompt)
 	}
 	if res.PrimaryClicked {
-		target := info.DownloadURL
-		if !updater.SafeHTTPURL(target) {
-			target = info.ReleaseURL
-		}
-		if !updater.SafeHTTPURL(target) {
-			target = updater.ReleasesPageURL
-		}
-		_ = win.ShellExecute(parent, "open", target, "", win.SW_SHOWNORMAL)
-		l.log("已在浏览器打开 v%s 下载页面", info.Version)
+		l.performInAppUpdate(parent, info)
 	}
+}
+
+func (l *launcher) openReleasePageFallback(parent uintptr, info *updater.ReleaseInfo) {
+	target := updater.ReleasesPageURL
+	if info != nil && updater.SafeHTTPURL(info.ReleaseURL) {
+		target = info.ReleaseURL
+	}
+	_ = win.ShellExecute(parent, "open", target, "", win.SW_SHOWNORMAL)
+}
+
+func (l *launcher) performInAppUpdate(parent uintptr, info *updater.ReleaseInfo) {
+	l.mu.Lock()
+	if l.updating {
+		l.mu.Unlock()
+		return
+	}
+	l.updating = true
+	l.updatePct = -1
+	l.mu.Unlock()
+	l.redraw()
+
+	l.log("正在应用内下载并安装 WhiteDesk v%s…", info.Version)
+	var prep *updater.PreparedUpdate
+	cancelled, err := win.RunWithProgress(parent, AppName+" — 正在更新 v"+info.Version, "正在准备下载更新包…", func(ctx context.Context, report func(msg string, pct int)) error {
+		var pErr error
+		prep, pErr = updater.Prepare(ctx, info, func(stage string, pct int) {
+			l.mu.Lock()
+			l.updatePct = pct
+			l.mu.Unlock()
+			report(stage, pct)
+		})
+		return pErr
+	})
+
+	if cancelled || errors.Is(err, context.Canceled) {
+		if prep != nil {
+			prep.Cleanup()
+		}
+		l.mu.Lock()
+		l.updating = false
+		l.updatePct = 0
+		l.mu.Unlock()
+		l.redraw()
+		l.log("已取消更新")
+		return
+	}
+	if err != nil {
+		if prep != nil {
+			prep.Cleanup()
+		}
+		l.mu.Lock()
+		l.updating = false
+		l.updatePct = 0
+		l.mu.Unlock()
+		l.redraw()
+		l.log("自动更新失败：%v", err)
+		if win.MessageBox(parent, fmt.Sprintf("应用内更新失败：%v\n\n是否改用浏览器前往 GitHub 下载页手动下载？", err), AppName+" — 自动更新失败", win.MB_YESNO|win.MB_ICONERROR) == win.IDYES {
+			l.openReleasePageFallback(parent, info)
+		}
+		return
+	}
+
+	var extraArgs []string
+	if svcInst, _ := win.QueryServiceState(); svcInst || l.daemonActive {
+		extraArgs = append(extraArgs, "--post-update")
+	}
+	if err := prep.ApplyAndRelaunch(extraArgs); err != nil {
+		prep.Cleanup()
+		l.mu.Lock()
+		l.updating = false
+		l.updatePct = 0
+		l.mu.Unlock()
+		l.redraw()
+		l.log("安装更新失败：%v", err)
+		if win.MessageBox(parent, fmt.Sprintf("替换程序时出错：%v\n\n是否改用浏览器前往 GitHub 下载页？", err), AppName+" — 安装更新失败", win.MB_YESNO|win.MB_ICONERROR) == win.IDYES {
+			l.openReleasePageFallback(parent, info)
+		}
+		return
+	}
+
+	l.log("✓ 已更新到 v%s，正在自动重启…", info.Version)
+	l.quit(false)
 }
 
 func (l *launcher) showPeerContextMenu(idx int) {

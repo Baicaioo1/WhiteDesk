@@ -3,6 +3,7 @@
 package win
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"syscall"
@@ -133,6 +134,235 @@ func PromptText(owner uintptr, title, label, initial string) (string, bool) {
 	}
 	DestroyWindow(dlg)
 	return st.result, st.ok
+}
+
+var (
+	progDlgOnce sync.Once
+	progDlgCur  *progState
+)
+
+type progState struct {
+	hwnd       uintptr
+	lbl        uintptr
+	btnCancel  uintptr
+	barRect    RECT
+	trackBr    uintptr
+	fillBr     uintptr
+	mu         sync.Mutex
+	msg        string
+	pct        int
+	animTick   int
+	cancelling bool
+	done       bool
+	cancelFn   context.CancelFunc
+	workErr    error
+}
+
+var progWndProc = syscall.NewCallback(func(hwnd, msg, w, l uintptr) uintptr {
+	st := progDlgCur
+	switch uint32(msg) {
+	case WM_PAINT:
+		if st != nil {
+			var ps PAINTSTRUCT
+			hdc := BeginPaint(hwnd, &ps)
+			st.mu.Lock()
+			pct := st.pct
+			tick := st.animTick
+			st.mu.Unlock()
+			rc := st.barRect
+			pFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), st.trackBr)
+			bw := int(rc.Right - rc.Left)
+			if bw > 0 {
+				var fill RECT
+				if pct < 0 {
+					seg := max(16, bw*3/10)
+					travel := max(1, bw-seg)
+					pos := (tick * max(4, bw/40)) % (travel * 2)
+					if pos > travel {
+						pos = travel*2 - pos
+					}
+					fill = RECT{Left: rc.Left + int32(pos), Top: rc.Top, Right: rc.Left + int32(pos+seg), Bottom: rc.Bottom}
+				} else {
+					clamped := max(0, min(100, pct))
+					fw := bw * clamped / 100
+					fill = RECT{Left: rc.Left, Top: rc.Top, Right: rc.Left + int32(fw), Bottom: rc.Bottom}
+				}
+				if fill.Right > fill.Left {
+					pFillRect.Call(hdc, uintptr(unsafe.Pointer(&fill)), st.fillBr)
+				}
+			}
+			EndPaint(hwnd, &ps)
+			return 0
+		}
+	case WM_TIMER:
+		if st != nil && w == 1 {
+			st.mu.Lock()
+			indet := st.pct < 0
+			if indet {
+				st.animTick++
+			}
+			st.mu.Unlock()
+			if indet {
+				r := st.barRect
+				pInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&r)), 0)
+			}
+			return 0
+		}
+	case WM_APP + 1:
+		if st != nil {
+			st.mu.Lock()
+			m := st.msg
+			st.mu.Unlock()
+			SetWindowText(st.lbl, m)
+			r := st.barRect
+			pInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&r)), 0)
+			return 0
+		}
+	case WM_APP + 2:
+		if st != nil {
+			st.done = true
+			return 0
+		}
+	case WM_COMMAND:
+		if int(LoWord(w)) == 2 && st != nil {
+			if !st.cancelling {
+				st.cancelling = true
+				EnableWindow(st.btnCancel, false)
+				SetWindowText(st.lbl, "正在取消更新…")
+				st.cancelFn()
+			}
+			return 0
+		}
+	case WM_CLOSE:
+		if st != nil && !st.cancelling {
+			st.cancelling = true
+			EnableWindow(st.btnCancel, false)
+			SetWindowText(st.lbl, "正在取消更新…")
+			st.cancelFn()
+		}
+		return 0
+	}
+	return DefWindowProc(hwnd, uint32(msg), w, l)
+})
+
+// RunWithProgress displays a modal Win32 progress window while executing work in
+// a background goroutine, returning whether the user cancelled and any error.
+func RunWithProgress(owner uintptr, title, initialMsg string, work func(ctx context.Context, report func(msg string, pct int)) error) (cancelled bool, err error) {
+	const cls = "WhiteDeskProgressDlg"
+	progDlgOnce.Do(func() {
+		RegisterClass(cls, progWndProc, LoadCursor(IDC_ARROW), COLOR_BTNFACE+1)
+	})
+
+	dpi := 96
+	if owner != 0 {
+		dpi = DpiForWindow(owner)
+	}
+	s := func(v int) int { return v * dpi / 96 }
+
+	style := uintptr(WS_CAPTION | WS_SYSMENU | WS_POPUP)
+	rc := RECT{Right: int32(s(392)), Bottom: int32(s(128))}
+	AdjustWindowRect(&rc, style)
+	w, h := int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
+
+	var x, y int
+	if owner != 0 {
+		or := WindowRect(owner)
+		x = int(or.Left) + (int(or.Right-or.Left)-w)/2
+		y = int(or.Top) + (int(or.Bottom-or.Top)-h)/2
+	} else {
+		_, workRc := MonitorRectForWindow(0)
+		x = int(workRc.Left) + (int(workRc.Right-workRc.Left)-w)/2
+		y = int(workRc.Top) + (int(workRc.Bottom-workRc.Top)-h)/2
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st := &progState{
+		msg:      initialMsg,
+		pct:      -1,
+		barRect:  RECT{Left: int32(s(18)), Top: int32(s(48)), Right: int32(s(374)), Bottom: int32(s(62))},
+		cancelFn: cancel,
+	}
+	progDlgCur = st
+	defer func() { progDlgCur = nil }()
+
+	if title == "" {
+		title = "正在更新 WhiteDesk"
+	}
+	dlg := CreateWindow(WS_EX_CONTROLPARENT, cls, title, style, x, y, w, h, owner, 0)
+	if dlg == 0 {
+		err = work(ctx, func(string, int) {})
+		return st.cancelling, err
+	}
+	st.hwnd = dlg
+	st.trackBr = CreateSolidBrush(229, 229, 234)
+	st.fillBr = CreateSolidBrush(0, 122, 255)
+	defer func() {
+		if st.trackBr != 0 {
+			pDeleteObject.Call(st.trackBr)
+		}
+		if st.fillBr != 0 {
+			pDeleteObject.Call(st.fillBr)
+		}
+	}()
+	ApplyAppIcon(dlg)
+	StyleModernWindow(dlg)
+
+	fBody := CreateUIFont("Microsoft YaHei UI", 9, false, dpi)
+	defer pDeleteObject.Call(fBody)
+
+	st.lbl = CreateWindow(0, "STATIC", initialMsg, WS_CHILD|WS_VISIBLE, s(18), s(16), s(356), s(22), dlg, 0)
+	SendMessage(st.lbl, WM_SETFONT, fBody, 1)
+
+	st.btnCancel = CreateWindow(0, "BUTTON", "取消", WS_CHILD|WS_VISIBLE|WS_TABSTOP, s(290), s(82), s(84), s(30), dlg, 2)
+	SendMessage(st.btnCancel, WM_SETFONT, fBody, 1)
+
+	if owner != 0 {
+		EnableWindow(owner, false)
+	}
+	ShowWindow(dlg, SW_SHOWNORMAL)
+	UpdateWindow(dlg)
+	SetForegroundWindow(dlg)
+	SetTimer(dlg, 1, 60)
+
+	go func() {
+		report := func(m string, pct int) {
+			st.mu.Lock()
+			if m != "" {
+				st.msg = m
+			}
+			st.pct = pct
+			st.mu.Unlock()
+			PostMessage(dlg, WM_APP+1, 0, 0)
+		}
+		wErr := work(ctx, report)
+		st.mu.Lock()
+		st.workErr = wErr
+		st.mu.Unlock()
+		PostMessage(dlg, WM_APP+2, 0, 0)
+	}()
+
+	var m MSG
+	for !st.done {
+		r, _, _ := pGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(r) <= 0 {
+			PostQuitMessage(0)
+			break
+		}
+		if r2, _, _ := pIsDialogMessageW.Call(dlg, uintptr(unsafe.Pointer(&m))); r2 == 0 {
+			pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}
+
+	KillTimer(dlg, 1)
+	if owner != 0 {
+		EnableWindow(owner, true)
+		SetForegroundWindow(owner)
+	}
+	DestroyWindow(dlg)
+	return st.cancelling, st.workErr
 }
 
 // UpdateDialogOptions configures the Windows update changelog modal dialog.

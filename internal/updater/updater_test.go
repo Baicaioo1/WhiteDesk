@@ -1,10 +1,15 @@
 package updater
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -62,11 +67,24 @@ func TestSelectDownloadURL(t *testing.T) {
 		{Name: "WhiteDesk-macOS-Universal.dmg", BrowserDownloadURL: "https://github.com/test/macOS.dmg"},
 	}
 
-	if got := SelectDownloadURL("darwin", assets, "https://github.com/test/rel"); got != "https://github.com/test/macOS.dmg" {
-		t.Fatalf("darwin download = %q, want .dmg", got)
+	if nm, got := SelectSelfUpdateAsset("darwin", assets, "https://github.com/test/rel"); got != "https://github.com/test/macOS.zip" || nm != "WhiteDesk-macOS-Universal.zip" {
+		t.Fatalf("darwin self-update = (%q, %q), want .zip", nm, got)
 	}
-	if got := SelectDownloadURL("windows", assets, "https://github.com/test/rel"); got != "https://github.com/test/Setup.exe" {
-		t.Fatalf("windows download = %q, want Setup.exe", got)
+	if nm, got := SelectSelfUpdateAsset("windows", assets, "https://github.com/test/rel"); got != "https://github.com/test/Portable.exe" || nm != "WhiteDesk-Windows-x64-Portable.exe" {
+		t.Fatalf("windows self-update = (%q, %q), want Portable.exe", nm, got)
+	}
+	if snm, sgot := findSetupAsset(assets); sgot != "https://github.com/test/Setup.exe" || snm != "WhiteDesk-Windows-x64-Setup.exe" {
+		t.Fatalf("setup asset = (%q, %q), want Setup.exe", snm, sgot)
+	}
+	if csum := findChecksumsAsset(assets); csum != "https://github.com/test/SHA256SUMS.txt" {
+		t.Fatalf("checksums asset = %q", csum)
+	}
+
+	dmgOnly := []ReleaseAsset{
+		{Name: "WhiteDesk-macOS-Universal.dmg", BrowserDownloadURL: "https://github.com/test/macOS.dmg"},
+	}
+	if got := SelectDownloadURL("darwin", dmgOnly, "https://github.com/test/rel"); got != "https://github.com/test/macOS.dmg" {
+		t.Fatalf("darwin dmg fallback = %q", got)
 	}
 
 	unsafe := []ReleaseAsset{
@@ -77,6 +95,62 @@ func TestSelectDownloadURL(t *testing.T) {
 	}
 	if got := SelectDownloadURL("darwin", unsafe, "javascript:alert(1)"); got != ReleasesPageURL {
 		t.Fatalf("unsafe html_url was not rejected: %q", got)
+	}
+}
+
+func TestParseSHA256Sums(t *testing.T) {
+	manifest := "# comment\n" +
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  WhiteDesk-Windows-x64-Portable.exe\n" +
+		"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB *dist/WhiteDesk-macOS-Universal.zip\n" +
+		"short  bad.zip\n"
+	if got := ParseSHA256Sums(manifest, "WhiteDesk-macOS-Universal.zip"); got != strings.Repeat("b", 64) {
+		t.Fatalf("ParseSHA256Sums macOS = %q", got)
+	}
+	if got := ParseSHA256Sums(manifest, "WhiteDesk-Windows-x64-Portable.exe"); got != strings.Repeat("a", 64) {
+		t.Fatalf("ParseSHA256Sums windows = %q", got)
+	}
+	if got := ParseSHA256Sums(manifest, "missing.zip"); got != "" {
+		t.Fatalf("missing file returned %q, want empty", got)
+	}
+}
+
+func TestDownloadFileChecksumAndCancel(t *testing.T) {
+	payload := bytes.Repeat([]byte("WhiteDeskSelfUpdatePayload!"), 4096)
+	sum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dst := filepath.Join(t.TempDir(), "update.bin")
+	var lastDL int64
+	if err := DownloadFile(context.Background(), srv.URL, dst, wantHex, func(dl, _ int64) {
+		lastDL = dl
+	}); err != nil {
+		t.Fatalf("DownloadFile failed: %v", err)
+	}
+	if lastDL != int64(len(payload)) {
+		t.Fatalf("progress downloaded = %d, want %d", lastDL, len(payload))
+	}
+
+	// Mismatched checksum must fail and remove the partial/corrupt file.
+	badDst := filepath.Join(t.TempDir(), "bad.bin")
+	if err := DownloadFile(context.Background(), srv.URL, badDst, strings.Repeat("0", 64), nil); err == nil {
+		t.Fatal("expected checksum mismatch error")
+	}
+	if _, err := os.Stat(badDst); !os.IsNotExist(err) {
+		t.Fatalf("corrupt download was not removed: %v", err)
+	}
+
+	// Cancelled context must fail cleanly.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelDst := filepath.Join(t.TempDir(), "cancel.bin")
+	if err := DownloadFile(ctx, srv.URL, cancelDst, wantHex, nil); err == nil {
+		t.Fatal("expected cancelled context error")
 	}
 }
 
