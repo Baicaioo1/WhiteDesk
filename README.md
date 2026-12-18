@@ -1,104 +1,172 @@
 <div align="center">
-  <img src="assets/icon.png" width="96" height="96" alt="WhiteDesk">
-  <h1>WhiteDesk</h1>
-  <p><strong>零依赖、全链路 GPU 硬件加速的跨平台局域网远程桌面与无缝文件传输工具（Windows + macOS）</strong></p>
 
-  <p>
-    <a href="https://github.com/Baicaioo1/WhiteDesk/releases/latest">
-      <img src="https://img.shields.io/github/v/release/Baicaioo1/WhiteDesk?style=flat-square&label=Release" alt="Release">
-    </a>
-    <img src="https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Universal-0A84FF?style=flat-square" alt="Platform">
-    <img src="https://img.shields.io/badge/Go-1.24%2B%20(%E9%9B%B6%E7%AC%AC%E4%B8%89%E6%96%B9%E4%BE%9D%E8%B5%96)-00ADD8?style=flat-square" alt="Go">
-    <a href="LICENSE">
-      <img src="https://img.shields.io/badge/License-MIT-34C759?style=flat-square" alt="License">
-    </a>
-  </p>
+<img src="assets/icon.png" width="88" height="88" alt="WhiteDesk Logo" />
+
+# WhiteDesk
+
+**零依赖、全链路 GPU 硬件加速的跨平台局域网远程桌面与无缝文件传输工具**
+
+**简体中文（当前）** | [English](docs/README.en.md)
+
+<!-- AUTO:BADGES -->
+<p>
+  <a href="https://github.com/Baicaioo1/WhiteDesk/releases/latest"><img src="https://img.shields.io/github/v/release/Baicaioo1/WhiteDesk?style=flat-square&color=0A84FF&labelColor=0F172A&label=Release" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Universal-34C759?style=flat-square&labelColor=0F172A" alt="Platform" />
+  <img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?style=flat-square&labelColor=0F172A&logo=go&logoColor=white" alt="Go 1.24+" />
+  <img src="https://img.shields.io/badge/Go%20Deps-0-38BDF8?style=flat-square&labelColor=0F172A" alt="Zero Go Dependencies" />
+  <a href="https://github.com/Baicaioo1/WhiteDesk/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/Baicaioo1/WhiteDesk/release.yml?branch=main&style=flat-square&labelColor=0F172A&label=CI" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square&labelColor=0F172A" alt="MIT License" /></a>
+</p>
+<!-- /AUTO:BADGES -->
+
+[下载安装](#安装包下载) · [核心特性](#核心特性一览) · [横向对比](#横向对比) · [技术架构](#技术架构与原生栈) · [快速上手](#详细文档与常见问题) · [更新日志](CHANGELOG.md)
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-zh-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-zh-light.svg" />
+  <img src="docs/assets/hero-zh-dark.svg" width="960" alt="WhiteDesk 主界面与受控桌面演示：零云中转、TLS 1.3、GPU H.264 120 FPS 与智能文件拖放" />
+</picture>
+
+</div>
+
+<br />
+
+> 局域网控另一台电脑，不该被迫安装几十上百 MB 的 Electron 客户端，也不该把画面绕道第三方云端中转。**WhiteDesk** 直接调用 Windows 原生 `Win32 / DXGI / D3D11 / Media Foundation` 与 macOS 原生 `Cocoa / ScreenCaptureKit / VideoToolbox / IOSurface`，以零第三方 Go 依赖实现毫秒级低延迟、防拖影净画与双端高度统一的现代卡片体验。
+
+<!-- AUTO:KPI -->
+| Go 第三方依赖 | 硬件帧率 | 传输安全 | 原生安装包体积 |
+| :---: | :---: | :---: | :---: |
+| **`0`**<br><sub>100% 原生 OS API</sub> | **`120 FPS`**<br><sub>DXGI / SCK + 硬编硬解</sub> | **`TLS 1.3`**<br><sub>EKM 鉴权 · 零云中转</sub> | **`4.4 MB–7.6 MB`**<br><sub>Win x64 / Mac Universal</sub> |
+<!-- /AUTO:KPI -->
+
+<br />
+
+<!-- AUTO:WHATS_NEW -->
+## ✨ `v1.2.2` 最新更新（2026-12-16）
+
+- **应用内一键直连更新（无需跳转浏览器）**：点击更新弹窗「立即更新」后直接打开原生下载进度窗口，流式核对 `SHA256SUMS.txt` 校验值并支持随时取消。
+- **macOS 原地原子替换**：自动使用 `ditto` 解压、校验 `codesign` 签名并移除隔离属性，只读目录自动唤起管理员授权覆盖后无感重启。
+- **Windows 原地热替换与静默升级**：目录可写时校验 PE 文件头与 SHA-256 后原地替换并自动重启（含 `--post-update` 同步升级 SYSTEM 守护服务）；只读目录自动拉起静默安装器。
+
+<sub>完整历史见 [CHANGELOG.md](CHANGELOG.md) · 安装包均在发布时自动同步本页</sub>
+<!-- /AUTO:WHATS_NEW -->
+
+---
+
+## 安装包下载
+
+<!-- AUTO:DOWNLOADS -->
+| 平台 | 类型 | 直链下载 | 体积 | 说明 |
+| :--- | :--- | :--- | :---: | :--- |
+| **Windows 10/11 (x64)** | 安装向导版 | [`WhiteDesk-Windows-x64-Setup.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Setup.exe) | `4.4 MB` | 创建快捷方式，无写入权限目录静默升级 |
+| **Windows 10/11 (x64)** | 单文件便携版 | [`WhiteDesk-Windows-x64-Portable.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Portable.exe) | `7.6 MB` | 免安装双击即用，支持应用内原地热替换 |
+| **macOS 12.3+ (M 系列 & Intel)** | 标准镜像 | [`WhiteDesk-macOS-Universal.dmg`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.dmg) | `7.3 MB` | 打开拖入 `Applications` 即可完成安装 |
+| **macOS 12.3+ (M 系列 & Intel)** | 便携压缩包 | [`WhiteDesk-macOS-Universal.zip`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.zip) | `6.5 MB` | 解压即用，亦为应用内直连更新默认包 |
+| **校验清单** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/SHA256SUMS.txt) | — | 应用内更新自动核验文件完整性 |
+<!-- /AUTO:DOWNLOADS -->
+
+> [!NOTE]
+> **开源版首次运行提示**
+> - **Windows SmartScreen**：本开源版未使用商业 EV 证书签名；如弹出「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。首次防火墙提示请同时勾选「专用网络」和「公用网络」。
+> - **macOS Gatekeeper**：本开源版使用本地 Ad-hoc 签名而非付费 Apple Developer 公证；如提示“无法验证开发者”，请在 **系统设置 → 隐私与安全性** 底部点击 **仍要打开**（或执行 `xattr -cr /Applications/WhiteDesk.app`）。
+> - **macOS 替换新版后的权限激活**：覆盖安装新版 `WhiteDesk.app` 后，因 Ad-hoc 签名哈希变化，旧开关虽仍显示开启但需重新激活——打开新版后按弹窗点击 **「清理旧记录并重新授权」** 或 **「我已开启，立即重启」** 即可（本地编译可设置 `CODESIGN_IDENTITY="证书名" sh ./build.sh` 保持跨版本签名一致）。
+
+> [!TIP]
+> 从 **`v1.2.2`** 起，点击更新弹窗中的 **「立即更新」** 即可在应用内完成带进度条下载、`SHA256SUMS.txt` 校验、替换与自动重启，无需手动跳转浏览器。
+
+---
+
+## 核心特性一览
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/features-zh-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/features-zh-light.svg" />
+  <img src="docs/assets/features-zh-dark.svg" width="960" alt="WhiteDesk 四大核心能力图解：防拖影与精准色彩、智能文件拖放与剪贴板互通、多设备管理、应用内更新与端口自动避让" />
+</picture>
+</div>
+
+<br />
+
+- **防拖影净画与精准色彩**：2 帧紧凑在途流控 + 紧密 `MaxQP` + 拖拽收尾自动补发净画 IDR 帧；Windows D3D11 SDR 白电平自适应与 macOS `ScreenCaptureKit / VideoToolbox` 端到端 sRGB / BT.709 (`1-13-1`) 对齐，支持 **自动 / 流畅 / 均衡 / 超清 / 64×64 像素无损** 与 **30 / 60 / 120 FPS** 实时切换。
+- **双端统一界面与完整设备管理**：基于 `DeviceID` 的局域网自动去重（1 台电脑只显示 1 行），在线绿点置顶 / 离线置灰，多台设备独立记忆密码、自定义本机名与备注名；右键菜单支持连接、断开、改备注、远程重启/关机、忘记密码与移除离线记录；被控端退出时控制端立即关窗并提示，不再卡死末帧。
+- **无缝剪贴板与智能落点拖放**：双向同步文本、截图（Windows DIB ↔ macOS PNG 无损互转）及文件复制粘贴；拖入远控窗口的文件自动识别光标下方的 **桌面**、**资源管理器（含 Win11 多标签页）** 或 **访达（Finder）窗口** 并直存对应目录，其余情况存入默认接收文件夹，**不覆盖剪贴板**。
+- **跨系统键位、常驻守护与应用内更新**：Mac 控 Windows 自动映射 `⌘ → Ctrl`，Windows 控 Mac 自动映射 `Ctrl → ⌘`；Windows 可开启 **SYSTEM 系统级常驻服务**（支持锁屏、UAC、重启更新后不断连），macOS 支持 `LaunchAgent` 驻留与防息屏；`7890` 被 Clash/Mihomo 占用时自动顺延至 `7892–7899` / `17890–17892`；全链路 `TLS 1.3` + EKM 绑定 `PBKDF2-SHA256 + HMAC` 双向零明文鉴权。
+
+---
+
+## 横向对比
+
+<sub>仅对比可客观核实的架构与公开特性，不虚构跑分。</sub>
+
+| 能力 | **WhiteDesk** | TeamViewer / AnyDesk | RustDesk | Parsec | Moonlight + Sunshine |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **无需账号 / 无供应商云端** | **是**（纯局域网直连） | 否（依赖云端/弹窗） | 需自建中继或官方服务器 | 否（需账号） | **是**（LAN / VPN） |
+| **第三方 Go 依赖 / 包体积** | **`0` 依赖 / 4–8 MB** | ~100–200 MB+ | ~20–40 MB | ~25–70 MB | ~40–100+ MB |
+| **原生 GPU 120 FPS 硬编硬解** | **是**（Win + Mac） | 偏办公帧率 | 部分支持 | **是** | **是** |
+| **拖放文件直存对方打开的目录** | **是**（Desktop / Explorer / Finder） | 手动文件管理器 | 手动文件传输 | 否 | 否 |
+| **应用内直连更新 + SHA-256 校验** | **是**（Win + Mac） | **是** | **是** | **是** | 手动 |
+| **端口冲突自动避让（如 Clash :7890）** | **是**（自动顺延并广播） | — | 手动配置 | — | 手动配置 |
+| **跨公网 / 移动端客户端** | 暂不支持（专注局域网桌面） | **是** | **是** | **是** | **是** |
+
+---
+
+## 技术架构与原生栈
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-zh-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-zh-light.svg" />
+  <img src="docs/assets/arch-zh-dark.svg" width="960" alt="WhiteDesk 零中转局域网加密架构图" />
+</picture>
+
+<br /><br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stack-zh-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/stack-zh-light.svg" />
+  <img src="docs/assets/stack-zh-dark.svg" width="960" alt="WhiteDesk Windows x64 与 macOS Universal 零框架原生技术栈对比" />
+</picture>
 </div>
 
 ---
 
-**WhiteDesk** 是一款专为局域网高速协作打造的轻量级远程桌面工具。代码库**零第三方 Go 依赖**，分别调用 Windows 原生 Win32 / DXGI / D3D11 / Media Foundation 与 macOS 原生 Cocoa / ScreenCaptureKit / VideoToolbox / IOSurface 接口，实现毫秒级低延迟画面串流、无拖影清晰文字与双端高度统一的现代卡片式 UI。
+## 详细文档与常见问题
 
-## 安装包下载
+<details>
+<summary><strong>快速上手（Windows &amp; macOS 详细步骤）</strong></summary>
 
-前往 [**Releases 最新版本页**](https://github.com/Baicaioo1/WhiteDesk/releases/latest) 获取官方预编译安装包（均由 GitHub Actions 自动构建并附带 `SHA256SUMS.txt` 校验）：
+### Windows 端
+1. 运行 `WhiteDesk-Windows-x64-Setup.exe` 安装（或直接双击 `WhiteDesk-Windows-x64-Portable.exe`）。
+2. 首次防火墙弹窗请同时勾选「专用网络」和「公用网络」并允许。
+3. **作为被控电脑**：打开主开关，记录 IP 地址与密码。如需远控任务管理器、UAC 弹窗或重启后自动可连，点击 **「开启 SYSTEM 系统级最高权限」** 并授权 UAC 一次即可。
+4. **作为控制电脑**：双击局域网列表中的在线设备，或手动输入对方 IP 与密码点击连接。
 
-| 平台 | 安装包类型 | 下载文件 | 说明 |
-|---|---|---|---|
-| **Windows 10/11 (x64)** | 安装向导版 | `WhiteDesk-Windows-x64-Setup.exe` | 标准安装器，自动创建开始菜单与桌面快捷方式，支持一键升级 |
-| **Windows 10/11 (x64)** | 单文件便携版 | `WhiteDesk-Windows-x64-Portable.exe` | 约 6.5 MB 免安装单文件，任意目录双击直接运行 |
-| **macOS 12.3+ (Apple Silicon & Intel)** | 标准安装镜像 | `WhiteDesk-macOS-Universal.dmg` | 打开后将 `WhiteDesk.app` 拖入 `Applications` 即可完成安装 |
-| **macOS 12.3+ (Apple Silicon & Intel)** | 便携压缩包 | `WhiteDesk-macOS-Universal.zip` | 解压即用的 Universal (`arm64` + `x86_64`) 应用包 |
+### macOS 端
+1. 打开 `WhiteDesk-macOS-Universal.dmg`，将 `WhiteDesk.app` 拖入 `Applications`（应用程序）。
+2. 若首次提示“无法验证开发者”，前往 **系统设置 → 隐私与安全性** 底部点击 **仍要打开**。
+3. **作为被控 Mac**：开启主开关后按提示依次授权 **屏幕录制** 与 **辅助功能** 权限。
 
----
+</details>
 
-## 核心特性
+<details>
+<summary><strong>快捷键、右键菜单与命令行参数</strong></summary>
 
-### 1. GPU 硬件串流与防拖影净画管线
-- **全链路硬件编解码**：
-  - **Windows**：`DXGI Desktop Duplication` VSync 采集 → D3D11 着色器精准色彩转换（HDR SDR 白电平自适应 + BT.709 / sRGB，不偏白过曝）→ **NVENC / QSV / AMF H.264 硬编码** → 控制端 **DXVA 硬解 + D3D11 Flip-Model** 上屏。
-  - **macOS**：`ScreenCaptureKit` 零拷贝采集 → **VideoToolbox 硬件 H.264 编码/解码** → `IOSurface` 直接绑定 `CALayer` 显示（持引用计数保护防画面撕裂/闪帧）。
-- **防拖影机制**：2 帧紧凑在途流控、紧密 `MaxQP` 限制，并在窗口拖动或快速滚动结束收尾帧自动补发净画关键帧，快速擦除 `P_Skip` 残留。
-- **按需切换画质与帧率**：支持 **自动 / 流畅 / 均衡 / 超清 / 像素无损（静态设计模式）**，以及 **30 / 60 / 120 FPS** 实时调节。
-
-### 2. 双端 1:1 统一界面与设备管理
-- **多设备列表与自动去重**：基于持久化 `DeviceID` + 局域网广播（UDP `7891`），自动过滤本机自身广播并合并多网卡 / DHCP 改 IP 后的同台电脑，保证 1 台远端电脑只显示 1 行。
-- **清晰在线状态**：在线设备左侧显示绿色圆点并高亮置顶；离线或已断开的记忆设备置灰并标记“离线 / 离线·已存”。
-- **多台密码记忆与自定义命名**：为不同电脑分别记忆访问密码；支持点击顶部胶囊自定义 **本机名称**，支持为被控电脑设置 **自定义备注名**（同时显示在列表与远控窗口标题栏）。
-- **右键设备管理菜单**：右键任意设备可执行 **连接远程桌面**、**断开当前远控**、**修改设备备注名…**、**远程重启该电脑…**（带密码鉴权与二次确认）、**远程关机该电脑…**、**忘记已保存的密码**、**移除离线记录**。
-- **控制端身份可见 & 退出即关窗提示**：被控电脑状态栏与卡片实时显示 **`正被 <设备名> 控制`**；被控端退出远控服务时，控制端不再卡在最后一帧，立即关闭窗口、列表置灰并弹出 **`设备「XXX」已退出远程`** 提示。
-
-### 3. 无缝剪贴板与智能文件传输
-- **全格式剪贴板双向同步**：支持 **文本**、**截图图片**（Windows DIB 与 macOS PNG 自动无损互转）以及 **文件复制粘贴**（一端 `Ctrl+C` / `⌘C`，另一端直接 `Ctrl+V` / `⌘V`）。大文件（默认 > 2 GB，可调）传输前先弹窗确认。
-- **拖拽智能识别落点**：将文件/文件夹直接拖入远控窗口松手，自动识别被控端光标下方窗口：
-  - 落在 **桌面**：直接保存到对方桌面；
-  - 落在打开的 **Windows 资源管理器（含 Win11 多标签页）** 或 **macOS 访达 (Finder) 窗口**：直接存入该目录；
-  - 落在其他窗口：自动保存到默认接收目录（默认 `下载/WhiteDesk`），**完全不覆盖对方剪贴板**。
-
-### 4. 跨平台交互、后台常驻与端到端安全
-- **跨系统快捷键自适应**：Mac 控 Windows 时默认将 `⌘` 映射为 `Ctrl`（`⌘C`/`⌘V` 即对应 Windows 复制粘贴）；Windows 控 Mac 时默认将 `Ctrl` 映射为 `⌘ Command`；均可直接在控制菜单按需切换。
-- **零延迟本地光标**：光标移动先由本地硬件同步对应形状（箭头、文本 I 型、手型、缩放、十字），配合鼠标高频移动合并，消除指针粘滞感。
-- **后台常驻与开机自启**：关闭主窗口默认最小化到 Windows 系统托盘 / macOS 顶部菜单栏。Windows 支持安装 **SYSTEM 系统级守护服务**（支持锁屏、UAC 安全桌面、系统重启后自动恢复可连）；macOS 支持注册 `LaunchAgent` 登录后自动驻留菜单栏，同时自动阻止空闲息屏。
-- **应用内一键直连更新**：双端设置栏与系统托盘/菜单栏均提供 **「检查更新」**、**「启动时自动检查更新」** 与 **「不提示更新」** 开关；发现新版时直接弹窗展示本次更新内容，点击 **「立即更新」** 即可在应用内完成带进度条下载、`SHA256SUMS` 校验、替换并自动重启（macOS 支持 `codesign` 校验与管理员授权覆盖 `/Applications`，Windows 支持便携单文件原地热替换与安装版静默升级）。
-- **端口冲突自动避让**：若本机默认 `7890` 端口已被代理软件（如 Clash / Mihomo 等）占用，服务端自动无感顺延切换至空闲备用端口（`7892–7899`、`17890–17892`），并通过界面与局域网广播同步。
-- **传输加密**：全通道使用 **TLS 1.3** 传输，共享密码通过导出密钥材料（TLS EKM）绑定的 **PBKDF2-SHA256 + HMAC** 双向零明文鉴权，防止中间人攻击与密码嗅探。
-
----
-
-## 快速上手
-
-### Windows 端使用说明
-1. 下载运行 `WhiteDesk-Windows-x64-Setup.exe` 安装（或直接运行便携版 `WhiteDesk-Windows-x64-Portable.exe`）。
-2. **首次防火墙弹窗**请同时勾选「专用网络」和「公用网络」并允许访问。
-3. **作为被控电脑**：点击主界面开关启用服务，记下 IP 地址与随机/自定义密码。如需操作任务管理器、安装器或锁屏后自动可连，点击 **「开启 SYSTEM 系统级常驻服务」** 并授权 UAC 一次即可。
-4. **作为控制电脑**：在同一局域网内的设备列表中双击在线设备，或输入对方 IP 与密码点击连接。
-
-### macOS 端使用说明
-1. 下载打开 `WhiteDesk-macOS-Universal.dmg`，将 `WhiteDesk.app` 拖入 `Applications`（应用程序）文件夹。
-2. **首次打开未公证应用**：如 macOS 拦截提示"无法打开 / 无法验证开发者"，先点击「取消 / 完成」，然后打开 **系统设置 → 隐私与安全性**，拉到底部点击 **「仍要打开」**（或终端执行 `xattr -cr /Applications/WhiteDesk.app`）。
-3. **作为被控 Mac**：开启主开关后，按界面提示按钮依次授予：
-   - **屏幕录制权限**（用于采集 Mac 桌面画面）
-   - **辅助功能权限**（用于接收远程键鼠操作）
-   > **关于替换新版 `WhiteDesk.app` 后仍提示无权限的说明**：未签名/Ad-hoc 签名的开源应用每次更新二进制签名哈希都会变化，系统设置里虽然仍显示旧版开关为开启状态，但 macOS 隐私库不会自动信任新包。WhiteDesk 现已自动识别版本替换，只需点击提示中的 **「清理旧记录并重新授权」**（或在系统设置用 `−` 删除旧项重新勾选后点 **「我已开启，立即重启」**）即可；如本地自行编译且希望跨版本保留权限，可通过 `CODESIGN_IDENTITY="你的证书名称" sh ./build.sh` 使用固定签名证书。
-
----
-
-## 操作与快捷键
-
-- **全屏切换**：Windows 控制端按 `Ctrl + Alt + Enter`；macOS 控制端按 `Control + Command + F`（或 `Control + Option + Return`）。
-- **设备右键菜单**：在主界面设备列表行右键（Mac 触控板支持双指点击或 `Control + 左键`）。
-- **控制菜单**：Windows 在远控窗口左上角系统图标菜单，macOS 在顶部菜单栏 **「远程控制」** 中调节画质、帧率、切换远端显示器、切换 `⌘ ↔ Ctrl` 映射、释放卡住的修饰键、打开接收文件夹。
-- **命令行参数**：
+- **全屏切换**：Windows 控制端 `Ctrl + Alt + Enter`；macOS 控制端 `Control + Command + F`（或 `Control + Option + Return`）。
+- **设备右键菜单**：在设备列表行右键（Mac 支持双指点击或 `Control + 左键`），可执行连接、断开、改备注名、远程重启/关机、忘记密码、移除离线记录。
+- **控制菜单**：Windows 位于远控窗口左上角系统菜单；macOS 位于顶部菜单栏 **「远程控制」**（可调节画质/帧率、切换远端显示器、切换 `⌘ ↔ Ctrl`、释放修饰键、打开接收目录）。
+- **命令行启动**：
   ```sh
-  WhiteDesk --host --tray                       # 启动即开启被控服务并最小化到状态栏
-  WhiteDesk --connect 192.168.1.20 --password xxx # 直接发起远程连接
+  WhiteDesk --host --tray                          # 启动即开启被控并最小化到托盘 / 菜单栏
+  WhiteDesk --connect 192.168.1.20 --password xxx  # 直接发起远程连接
   ```
 
----
+</details>
 
-## 技术架构与源码结构
-
-核心网络、图形、编解码与系统交互均直接调用操作系统底层 API，Go 代码模块清晰且无外部依赖：
+<details>
+<summary><strong>源码目录结构、本地编译与 README 自动同步</strong></summary>
 
 ```text
 .
@@ -110,52 +178,54 @@
 │   ├── codec/       # 像素无损 64×64 分块差分编码器/解码器
 │   ├── transfer/    # 独立文件传输通道、目录流式收发与路径安全校验
 │   ├── discovery/   # UDP 7891 局域网广播发现与多网卡 /24 优选
-│   ├── config/      # 共享配置、持久化 DeviceID、多设备密码记忆与备注名
-│   ├── updater/     # GitHub Releases 版本检测、SemVer 比较与更新日志格式化
+│   ├── config/      # 共享配置、持久化 DeviceID、版本号、多设备密码记忆与备注名
+│   ├── updater/     # GitHub Releases 检测、SHA-256 校验、应用内原地替换与重启
 │   ├── platform/    # 跨平台屏幕采集、H.264 Sink、输入与剪贴板抽象接口
-│   ├── win/         # Windows 底层：DXGI、D3D11 HLSL/VideoProcessor、Media Foundation H.264、SYSTEM 服务、Win32/Tray
-│   ├── ui/          # Windows 界面与双端共享的 SwiftUI 风格纯矢量 Canvas 渲染与设备去重引擎
-│   ├── mac/         # macOS 底层：ScreenCaptureKit、VideoToolbox、CGEvent、NSPasteboard、Finder 落点识别、LaunchAgent
-│   └── uimac/       # macOS 原生 Cocoa / QuartzCore 界面与基于 IOSurface 的零拷贝渲染视图
+│   ├── win/         # Windows 底层：DXGI、D3D11、MF H.264、SYSTEM 服务、Win32/Tray/Dialog
+│   ├── ui/          # Windows 界面与双端共享的纯矢量 Canvas 渲染与设备去重
+│   ├── mac/         # macOS 底层：ScreenCaptureKit、VideoToolbox、CGEvent、NSPasteboard、Finder 落点
+│   └── uimac/       # macOS 原生 Cocoa / QuartzCore 界面与 IOSurface 零拷贝视图
 ├── assets/          # 统一高分屏图标（AppIcon.icns / app.ico / icon.png）
-├── scripts/         # 图标生成脚本（gen_icon.py）与 Windows 安装包脚本（whitedesk.iss）
+├── docs/            # 英文 README、发布体积元数据（release-meta.json）与暗/亮双主题 SVG
+├── scripts/         # gen_icon.py / whitedesk.iss / sync_readme.py（README 自动同步生成器）
 ├── build.sh         # 一键编译 Windows 单文件 + macOS Universal (.app / .dmg / .zip)
-└── .github/workflows/release.yml   # GitHub Actions 自动化测试与双端安装包发布流
+└── .github/workflows/
+    ├── release.yml      # 自动静态检查、竞态测试、双端打包与 Release 发布
+    └── sync-readme.yml  # 每次发布或版本变更后自动重绘 SVG 并同步中英文 README
 ```
-
----
-
-## 本地编译与测试
-
-环境要求：**Go 1.24+**、**Python 3**（生成图标）；编译 macOS Universal 包需 macOS + Xcode Command Line Tools；打包 Windows `.exe` 支持在 macOS / Linux / Windows 上直接交叉编译。
 
 ```sh
-# 1. 静态检查（同时覆盖 Windows 交叉编译与本机平台）
+# 静态检查 & 竞态测试
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
 go vet ./...
-
-# 2. 运行全套竞态与端到端测试（使用内存模拟屏幕/输入/剪贴板）
 go test -race -count=1 ./...
 
-# 3. 编译产物到 dist/
+# 编译双端产物到 dist/
 sh ./build.sh
+
+# 校验 / 同步 README 与 16 张暗/亮双主题 SVG（需 Python 3，零第三方包）
+python3 scripts/sync_readme.py --check
+python3 scripts/sync_readme.py --from-github
 ```
 
----
+</details>
 
-## 常见问题（FAQ）
+<details>
+<summary><strong>常见问题（FAQ）</strong></summary>
 
-1. **提示端口 `7890` 被占用 / 与代理软件冲突怎么办？**
-   - 无需手动修改配置。如果本机运行了 Clash / Mihomo 等占用 `7890` 端口的工具，WhiteDesk 会自动顺延监听 `7892`（或后续可用端口），并在主界面直接展示实际地址（如 `192.168.1.20:7892`），设备列表也会自动识别该端口。
-2. **Windows 被控时如何操作管理员窗口、UAC 弹窗和系统重启后继续控制？**
-   - 请在主界面启用 **「开启 SYSTEM 系统级常驻服务」** 并允许 UAC 授权。开启后后台代理运行在 `NT AUTHORITY\SYSTEM`，开机未登录即可亮屏待命，并支持系统更新重启后自动恢复连接。
-3. **macOS 开启了 FileVault 全盘加密，冷开机未输磁盘密码前能被控吗？**
-   - 不能。FileVault 会在输入首次登录密码解密系统卷前阻止任何第三方应用加载；完成首次登录解锁系统后，WhiteDesk 会随 `LaunchAgent` 自动在后台菜单栏常驻可用。
-4. **拖拽文件到被控 Mac 的访达窗口时出现授权提示？**
-   - 首次向被控 Mac 的访达（Finder）窗口内拖放文件时，macOS 会弹出一次“WhiteDesk 想要控制 Finder”隐私授权提示，点击「允许」即可直存该访达窗口目录；若暂不授权，文件仍会安全保存至默认接收目录（`~/Downloads/WhiteDesk`）。
+1. **提示端口 `7890` 被占用（Clash / Mihomo 冲突）怎么办？**
+   - 无需手动修改。WhiteDesk 会自动顺延至 `7892–7899` / `17890–17892` 中首个空闲端口，并在界面与局域网广播中实时同步实际端口。
+2. **Windows 被控时如何控制任务管理器、UAC 弹窗及系统更新重启后继续连接？**
+   - 请在主界面开启 **「开启 SYSTEM 系统级最高权限」** 并授权 UAC。后台代理运行在 `NT AUTHORITY\SYSTEM`，开机未登录即可待命。
+3. **macOS 开启 FileVault 全盘加密，重启未输密码前能被控吗？**
+   - 不能。系统在首次解锁磁盘前会阻止任何第三方应用加载；登录后 `LaunchAgent` 会自动驻留顶部菜单栏待命。
+4. **拖拽文件到被控 Mac 的访达（Finder）窗口时弹出权限询问？**
+   - 首次直投访达窗口时 macOS 会提示“WhiteDesk 想要控制 Finder”，点击「允许」即可；暂不授权时文件仍会安全存入默认接收文件夹（`~/Downloads/WhiteDesk`）。
+
+</details>
 
 ---
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [MIT License](LICENSE) 开源 · 图标比例已对齐 [WhiteSee](https://github.com/Baicaioo1/WhiteSee) 与 macOS Dock 标准。

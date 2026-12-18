@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 314" width="960" height="314" role="img" aria-label="WhiteDesk Core Capabilities">
+  <title>WhiteDesk Core Capabilities</title>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+  <rect width="960" height="314" rx="18" fill="#0A0F1C" stroke="#263653" stroke-width="1"/>
+  <text x="28" y="31" class="sans" font-size="13.5" font-weight="700" fill="#F1F5F9">WhiteDesk Core Capabilities</text>
+  <rect x="744" y="15" width="190" height="22" rx="11" fill="#132B4D"/>
+  <text x="839" y="29.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#38BDF8">WhiteDesk v1.2.2 · Win + Mac</text>
+  
+  <g>
+    <rect x="26" y="48" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="44" y="76" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">Anti-Ghosting &amp; True sRGB Color</text>
+    <text x="44" y="96" class="sans" font-size="10.2" fill="#CBD5E1">2-frame flow + settle IDR · BT.709 (1-13-1)</text>
+    
+      <rect x="44" y="112" width="32" height="24" rx="4" fill="#0F172A" stroke="#263653" stroke-width="0.7"/><rect x="80" y="112" width="32" height="24" rx="4" fill="#64748B" stroke="#263653" stroke-width="0.7"/><rect x="116" y="112" width="32" height="24" rx="4" fill="#FFFFFF" stroke="#263653" stroke-width="0.7"/><rect x="152" y="112" width="32" height="24" rx="4" fill="#EF4444" stroke="#263653" stroke-width="0.7"/><rect x="188" y="112" width="32" height="24" rx="4" fill="#22C55E" stroke="#263653" stroke-width="0.7"/><rect x="224" y="112" width="32" height="24" rx="4" fill="#3B82F6" stroke="#263653" stroke-width="0.7"/>
+      <rect x="272" y="112" width="174" height="24" rx="6" fill="#0D2D24"/>
+      <text x="359" y="127.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#34D399">SDR 1-13-1 · No Clip</text>
+      <text x="44" y="154" class="sans" font-size="9.3" fill="#94A3B8">macOS ScreenCaptureKit + IOSurface ICC · Windows D3D11 HLSL</text>
+  </g>
+  <g>
+    <rect x="494" y="48" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="512" y="76" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">Full Clipboard &amp; Smart File Drop</text>
+    <text x="512" y="96" class="sans" font-size="10.2" fill="#CBD5E1">Text / DIB↔PNG / Files · Desktop, Explorer &amp; Finder</text>
+    
+      <rect x="512" y="112" width="128" height="26" rx="7" fill="#132B4D"/><text x="576" y="128.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#38BDF8">Desktop</text><rect x="648" y="112" width="128" height="26" rx="7" fill="#0D2D24"/><text x="712" y="128.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#34D399">Explorer / Finder</text><rect x="784" y="112" width="128" height="26" rx="7" fill="#33250C"/><text x="848" y="128.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#FBBF24">Text · PNG · Files</text>
+      <text x="512" y="154" class="sans" font-size="9.3" fill="#94A3B8">Drag-drop leaves clipboard untouched · Confirms &gt;2 GB transfers</text>
+  </g>
+  <g>
+    <rect x="26" y="180" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="44" y="208" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">Multi-Device &amp; Context Controls</text>
+    <text x="44" y="228" class="sans" font-size="10.2" fill="#CBD5E1">DeviceID dedup · Remarks · Reboot / Shutdown / Forget</text>
+    
+      <rect x="44" y="244" width="74" height="24" rx="6" fill="#132B4D" stroke="#263653" stroke-width="0.8"/><text x="81" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#38BDF8">Connect</text><rect x="125" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="162" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">Disconnect</text><rect x="206" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="243" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">Remark</text><rect x="287" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="324" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">Reboot</text><rect x="368" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="405" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">Shutdown</text>
+      <text x="44" y="286" class="sans" font-size="9.3" fill="#94A3B8">Host shows controller identity · Instant viewer close on exit</text>
+  </g>
+  <g>
+    <rect x="494" y="180" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="512" y="208" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">In-App Updater (v1.2.2) &amp; Port Fallback</text>
+    <text x="512" y="228" class="sans" font-size="10.2" fill="#CBD5E1">SHA-256 + codesign hot swap · Auto :7890 fallback</text>
+    
+      <rect x="512" y="247" width="210" height="10" rx="5" fill="#0D1526"/>
+      <rect x="512" y="247" width="166" height="10" rx="5" fill="#0A84FF"/>
+      <text x="732" y="256" class="mono" font-size="9.2" font-weight="700" fill="#38BDF8">79%</text>
+      <rect x="774" y="242" width="140" height="22" rx="6" fill="#33250C"/>
+      <text x="844" y="256.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="600" fill="#FBBF24">:7890 → :7892</text>
+      <text x="512" y="286" class="sans" font-size="9.3" fill="#94A3B8">Verifies SHA256SUMS · Seamless Clash port conflict fallback</text>
+  </g>
+</svg>

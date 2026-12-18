@@ -1,0 +1,56 @@
+name: Auto-Sync README & Visuals
+
+on:
+  release:
+    types: [published, edited]
+  push:
+    branches: [main]
+    paths:
+      - 'internal/config/version.go'
+      - 'CHANGELOG.md'
+      - 'go.mod'
+      - 'scripts/sync_readme.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-readme-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: Sync Bilingual READMEs & SVGs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Regenerate READMEs & dark/light SVGs from latest release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/sync_readme.py --from-github
+          python3 scripts/sync_readme.py --check
+
+      - name: Commit & push updated READMEs and SVGs if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -z "$(git status --porcelain README.md docs/README.en.md docs/release-meta.json docs/assets/)" ]; then
+            echo "READMEs and SVGs are already up to date."
+            exit 0
+          fi
+          VER=$(python3 -c 'import re; t=open("internal/config/version.go").read(); print(re.search(r"AppVersion\s*=\s*\"([^\"]+)\"", t).group(1))')
+          git add README.md docs/README.en.md docs/release-meta.json docs/assets/
+          git commit -m "docs: auto-sync README and visuals for v${VER} [skip ci]"
+          git push origin HEAD:main

@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 314" width="960" height="314" role="img" aria-label="WhiteDesk 核心能力图解">
+  <title>WhiteDesk 核心能力图解</title>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+  <rect width="960" height="314" rx="18" fill="#0A0F1C" stroke="#263653" stroke-width="1"/>
+  <text x="28" y="31" class="sans" font-size="13.5" font-weight="700" fill="#F1F5F9">WhiteDesk 核心能力图解</text>
+  <rect x="744" y="15" width="190" height="22" rx="11" fill="#132B4D"/>
+  <text x="839" y="29.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#38BDF8">WhiteDesk v1.2.2 · Win + Mac</text>
+  
+  <g>
+    <rect x="26" y="48" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="44" y="76" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">防拖影净画与 sRGB 精准色彩</text>
+    <text x="44" y="96" class="sans" font-size="10.2" fill="#CBD5E1">2 帧在途流控 + 拖拽收尾 IDR 刷新 · BT.709 (1-13-1)</text>
+    
+      <rect x="44" y="112" width="32" height="24" rx="4" fill="#0F172A" stroke="#263653" stroke-width="0.7"/><rect x="80" y="112" width="32" height="24" rx="4" fill="#64748B" stroke="#263653" stroke-width="0.7"/><rect x="116" y="112" width="32" height="24" rx="4" fill="#FFFFFF" stroke="#263653" stroke-width="0.7"/><rect x="152" y="112" width="32" height="24" rx="4" fill="#EF4444" stroke="#263653" stroke-width="0.7"/><rect x="188" y="112" width="32" height="24" rx="4" fill="#22C55E" stroke="#263653" stroke-width="0.7"/><rect x="224" y="112" width="32" height="24" rx="4" fill="#3B82F6" stroke="#263653" stroke-width="0.7"/>
+      <rect x="272" y="112" width="174" height="24" rx="6" fill="#0D2D24"/>
+      <text x="359" y="127.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#34D399">SDR 1-13-1 · 0 过曝</text>
+      <text x="44" y="154" class="sans" font-size="9.3" fill="#94A3B8">macOS ScreenCaptureKit + IOSurface ICC · Windows D3D11 HLSL</text>
+  </g>
+  <g>
+    <rect x="494" y="48" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="512" y="76" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">全格式剪贴板与智能落点拖放</text>
+    <text x="512" y="96" class="sans" font-size="10.2" fill="#CBD5E1">文本 / DIB↔PNG / 文件互通 · 桌面与访达/资源管理器直存</text>
+    
+      <rect x="512" y="112" width="128" height="26" rx="7" fill="#132B4D"/><text x="576" y="128.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#38BDF8">桌面</text><rect x="648" y="112" width="128" height="26" rx="7" fill="#0D2D24"/><text x="712" y="128.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#34D399">Explorer / Finder</text><rect x="784" y="112" width="128" height="26" rx="7" fill="#33250C"/><text x="848" y="128.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#FBBF24">文本 · 图片 · 文件</text>
+      <text x="512" y="154" class="sans" font-size="9.3" fill="#94A3B8">拖放文件不覆盖剪贴板 · &gt;2 GB 大文件传输前弹窗确认</text>
+  </g>
+  <g>
+    <rect x="26" y="180" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="44" y="208" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">多设备去重与右键电源管理</text>
+    <text x="44" y="228" class="sans" font-size="10.2" fill="#CBD5E1">DeviceID 去重 · 备注名 · 断开 / 重启 / 关机 / 忘密</text>
+    
+      <rect x="44" y="244" width="74" height="24" rx="6" fill="#132B4D" stroke="#263653" stroke-width="0.8"/><text x="81" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#38BDF8">连接</text><rect x="125" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="162" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">断开</text><rect x="206" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="243" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">备注</text><rect x="287" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="324" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">重启</text><rect x="368" y="244" width="74" height="24" rx="6" fill="#0D1526" stroke="#263653" stroke-width="0.8"/><text x="405" y="259.5" text-anchor="middle" class="sans" font-size="9.2" font-weight="600" fill="#CBD5E1">关机</text>
+      <text x="44" y="286" class="sans" font-size="9.3" fill="#94A3B8">被控端实时显示控制者名称 · 退出远控即关窗并提示</text>
+  </g>
+  <g>
+    <rect x="494" y="180" width="440" height="118" rx="12" fill="#141E33" stroke="#263653" stroke-width="1"/>
+    <text x="512" y="208" class="sans" font-size="13" font-weight="700" fill="#F1F5F9">应用内直连更新 (v1.2.2) &amp; 端口避让</text>
+    <text x="512" y="228" class="sans" font-size="10.2" fill="#CBD5E1">SHA-256 + codesign 校验原地重启 · :7890 自动避让</text>
+    
+      <rect x="512" y="247" width="210" height="10" rx="5" fill="#0D1526"/>
+      <rect x="512" y="247" width="166" height="10" rx="5" fill="#0A84FF"/>
+      <text x="732" y="256" class="mono" font-size="9.2" font-weight="700" fill="#38BDF8">79%</text>
+      <rect x="774" y="242" width="140" height="22" rx="6" fill="#33250C"/>
+      <text x="844" y="256.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="600" fill="#FBBF24">:7890 → :7892</text>
+      <text x="512" y="286" class="sans" font-size="9.3" fill="#94A3B8">自动核对 SHA256SUMS · 支持 Clash 冲突端口无感顺延</text>
+  </g>
+</svg>
