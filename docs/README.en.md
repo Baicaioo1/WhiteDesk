@@ -44,11 +44,11 @@
 <br />
 
 <!-- AUTO:WHATS_NEW -->
-## ✨ What's New in `v1.2.2` (2026-12-16)
+## ✨ What's New in `v1.2.3` (2026-12-19)
 
-- **Direct in-app self-update**: Clicking **Update Now** opens a native progress window with live byte/percent progress, cancellation, and streaming `SHA256SUMS.txt` verification — no browser redirect needed.
-- **Atomic macOS bundle swap**: Unpacks via `ditto`, verifies `codesign --verify --deep --strict`, strips quarantine attributes, elevates via system prompt when `/Applications` is read-only, and relaunches cleanly.
-- **Windows hot swap & silent installer**: Atomically replaces the standalone `.exe` when writable (restarting the SYSTEM daemon via `--post-update` when active) or runs the silent Inno Setup installer when elevated access is required.
+- **Chunked CRC32 file transfers with auto-resume (protocol v2)**: Streams files in `2 MB` CRC32-verified chunks with a sliding ACK window into `.wdpart` staging files with atomic rename (including retry backoff for transient Windows AV locks). Transient LAN drops resume automatically from the exact byte offset without losing progress, while remaining backward-compatible with `v1.2.2` peers.
+- **Throughput & session resilience**: Tuned `ChanFile` sockets to `2 MB` TCP buffers and `256 KB` bufio buffers with rolling I/O deadlines, widened video heartbeat/reconnect timeouts during active bulk transfers so LAN saturation no longer kills sessions, and surfaced remote permanent errors (e.g. disk full, permission denied) immediately instead of masking them as `broken pipe`.
+- **macOS drag-and-drop fix & polish**: Fixed the Cocoa `performDragOperation:` selector typo and added `draggingUpdated:` so macOS drag-and-drop uploads fire properly; made host clipboard file scanning asynchronous, added live transfer speed & retry status in the viewer title bar, and added a `4 GB` clipboard temp-cache budget.
 
 <sub>Full history in [CHANGELOG.md](../CHANGELOG.md) · Release versions and file sizes auto-sync on every publish</sub>
 <!-- /AUTO:WHATS_NEW -->

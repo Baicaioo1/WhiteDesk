@@ -54,12 +54,17 @@ const (
 	MsgRequestIDR    byte = 28 // viewer -> host: request immediate keyframe
 
 	// file channel
-	MsgFilePut    byte = 30 // JSON FileHeader, followed by entries
-	MsgFileGet    byte = 31 // JSON FileHeader (ID set)
-	MsgFileHeader byte = 32 // JSON FileHeader reply to a GET
-	MsgEntry      byte = 33 // JSON Entry, followed by Size raw bytes
-	MsgEnd        byte = 34
-	MsgResult     byte = 35 // JSON FileResult
+	MsgFilePut      byte = 30 // JSON FileHeader, followed by entries
+	MsgFileGet      byte = 31 // JSON FileHeader (ID set)
+	MsgFileHeader   byte = 32 // JSON FileHeader reply to a GET
+	MsgEntry        byte = 33 // JSON Entry, followed by Size raw bytes
+	MsgEnd          byte = 34
+	MsgResult       byte = 35 // JSON FileResult
+	MsgFilePutV2    byte = 36 // JSON FileHeader (chunked resumable PUT)
+	MsgFileGetV2    byte = 37 // JSON FileHeader (chunked resumable GET)
+	MsgFileResume   byte = 38 // JSON FileResume (host -> viewer for PUT v2)
+	MsgFileChunk    byte = 39 // uint32 idx, int64 offset, uint32 crc32, raw bytes
+	MsgFileChunkAck byte = 40 // uint32 idx, int64 offset
 )
 
 // Key flags.
@@ -86,9 +91,18 @@ type Conn struct {
 	w   *bufio.Writer
 }
 
-// NewConn wraps a net.Conn.
+// NewConn wraps a net.Conn with default control/video buffer sizes.
 func NewConn(nc net.Conn) *Conn {
-	return &Conn{nc: nc, r: bufio.NewReaderSize(nc, 64<<10), w: bufio.NewWriterSize(nc, 64<<10)}
+	return NewConnForChannel(nc, ChanControl)
+}
+
+// NewConnForChannel wraps a net.Conn with buffer sizes tuned for the channel.
+func NewConnForChannel(nc net.Conn, ch byte) *Conn {
+	bufSz := 64 << 10
+	if ch == ChanFile {
+		bufSz = 256 << 10
+	}
+	return &Conn{nc: nc, r: bufio.NewReaderSize(nc, bufSz), w: bufio.NewWriterSize(nc, bufSz)}
 }
 
 // WriteMsg writes one message whose payload is the concatenation of parts.
@@ -127,6 +141,11 @@ func (c *Conn) WriteJSON(t byte, v any) error {
 
 // ReadMsg reads the next message.
 func (c *Conn) ReadMsg() (byte, []byte, error) {
+	return c.ReadMsgInto(nil)
+}
+
+// ReadMsgInto reads the next message, reusing buf when its capacity is large enough.
+func (c *Conn) ReadMsgInto(buf []byte) (byte, []byte, error) {
 	var hdr [5]byte
 	if _, err := io.ReadFull(c.r, hdr[:]); err != nil {
 		return 0, nil, err
@@ -135,7 +154,11 @@ func (c *Conn) ReadMsg() (byte, []byte, error) {
 	if n > MaxMessage {
 		return 0, nil, fmt.Errorf("message too large: %d", n)
 	}
-	buf := make([]byte, n)
+	if int(n) <= cap(buf) {
+		buf = buf[:n]
+	} else {
+		buf = make([]byte, n)
+	}
 	if _, err := io.ReadFull(c.r, buf); err != nil {
 		return 0, nil, err
 	}

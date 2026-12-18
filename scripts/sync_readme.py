@@ -544,7 +544,7 @@ def render_features_svg(lang: str, mode: str, version: str) -> str:
             )
             return f"""
       {pills}
-      <text x="{x+18}" y="{y+106}" class="sans" font-size="9.3" fill="{p['muted']}">{esc('拖放文件不覆盖剪贴板 · >2 GB 大文件传输前弹窗确认' if zh else 'Drag-drop leaves clipboard untouched · Confirms >2 GB transfers')}</text>"""
+      <text x="{x+18}" y="{y+106}" class="sans" font-size="9.3" fill="{p['muted']}">{esc('2 MB 分块 CRC32 校验 · 断线自动断点续传 · 拖放不覆剪贴板' if zh else '2 MB CRC32 chunks · Auto-resume on drop · Clipboard-safe drop')}</text>"""
         if kind == "devices":
             opts = [
                 ("连接" if zh else "Connect"),

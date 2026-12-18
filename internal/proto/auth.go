@@ -81,14 +81,23 @@ var DialRaw = func(addr string) (net.Conn, error) {
 	return d.Dial("tcp", addr)
 }
 
-func tuneTCP(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		tc.SetNoDelay(true)
-		// Keep buffers modest (256 KB) to prevent multi-frame bufferbloat spikes
-		// during sudden full-screen window drags over Wi-Fi.
-		tc.SetReadBuffer(256 << 10)
-		tc.SetWriteBuffer(256 << 10)
+func tuneTCP(c net.Conn, channel byte) {
+	tc, ok := c.(*net.TCPConn)
+	if !ok {
+		return
 	}
+	tc.SetNoDelay(true)
+	if channel == ChanFile {
+		tc.SetReadBuffer(2 << 20)
+		tc.SetWriteBuffer(2 << 20)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(15 * time.Second)
+		return
+	}
+	// Keep interactive buffers modest (256 KB) to prevent multi-frame bufferbloat
+	// spikes during sudden full-screen window drags over Wi-Fi.
+	tc.SetReadBuffer(256 << 10)
+	tc.SetWriteBuffer(256 << 10)
 }
 
 // Dial connects to a host, authenticates and opens a channel of the given type.
@@ -97,7 +106,7 @@ func Dial(addr, password string, channel byte) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	tuneTCP(raw)
+	tuneTCP(raw, channel)
 	tc := tls.Client(raw, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // channel-bound password auth below
 	raw.SetDeadline(time.Now().Add(10 * time.Second))
 	if err := tc.Handshake(); err != nil {
@@ -109,7 +118,7 @@ func Dial(addr, password string, channel byte) (*Conn, error) {
 		return nil, err
 	}
 	raw.SetDeadline(time.Time{})
-	return NewConn(tc), nil
+	return NewConnForChannel(tc, channel), nil
 }
 
 func clientAuth(tc *tls.Conn, password string, channel byte) error {
@@ -152,7 +161,7 @@ func clientAuth(tc *tls.Conn, password string, channel byte) error {
 // Accept performs the server side of the handshake on an accepted TCP
 // connection and returns the authenticated connection and its channel type.
 func Accept(raw net.Conn, cfg *tls.Config, password string) (*Conn, byte, error) {
-	tuneTCP(raw)
+	tuneTCP(raw, ChanControl)
 	tc := tls.Server(raw, cfg)
 	raw.SetDeadline(time.Now().Add(10 * time.Second))
 	if err := tc.Handshake(); err != nil {
@@ -193,6 +202,9 @@ func Accept(raw net.Conn, cfg *tls.Config, password string) (*Conn, byte, error)
 	if channel < ChanControl || channel > ChanFile {
 		return nil, 0, fmt.Errorf("unknown channel %d", channel)
 	}
+	if channel == ChanFile {
+		tuneTCP(raw, ChanFile)
+	}
 	raw.SetDeadline(time.Time{})
-	return NewConn(tc), channel, nil
+	return NewConnForChannel(tc, channel), channel, nil
 }

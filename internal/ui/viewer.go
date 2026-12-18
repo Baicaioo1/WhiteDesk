@@ -310,8 +310,9 @@ func (v *viewerWin) title() string {
 		t += fmt.Sprintf("  |  %s 采集%.1fms 编码%.1fms 解码%.1fms 绘制%.1fms  %.1f Mbps", hs.Method, hs.CapMs, hs.EncMs, dec, v.paintMs, float64(hs.Kbps)/1000)
 	}
 	if st != "" {
-		inProgress := strings.HasPrefix(st, "↑") || strings.HasPrefix(st, "↓") || strings.HasPrefix(st, "⟳")
-		if v.reconnecting || time.Since(at) < 12*time.Second || (inProgress && time.Since(at) < 60*time.Second) {
+		inProgress := strings.HasPrefix(st, "↑") || strings.HasPrefix(st, "↓") || strings.HasPrefix(st, "⟳") || strings.HasPrefix(st, "⏳")
+		isErr := strings.HasPrefix(st, "✕")
+		if v.reconnecting || time.Since(at) < 12*time.Second || (isErr && time.Since(at) < 25*time.Second) || (inProgress && time.Since(at) < 60*time.Second) {
 			t += "  |  " + st
 		}
 	}
@@ -951,6 +952,7 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 		}
 		v.releaseAll()
 		if v.sess != nil {
+			v.sess.CancelTransfers()
 			v.sess.Close()
 		}
 		win.DestroyWindow(hwnd)
@@ -975,6 +977,7 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 			v.clip.Close()
 		}
 		if v.sess != nil {
+			v.sess.CancelTransfers()
 			v.sess.SetH264Sink(nil)
 			v.sess.Close()
 		}
@@ -1022,7 +1025,7 @@ func (v *viewerWin) tryQuickRecoverOrExit() {
 			TempDir:    config.TempDir(),
 			AutoLimit:  int64(v.cfg.AutoFileLimitMB) << 20,
 			Clip:       v.clip,
-		}, v.callbacks(), 1200*time.Millisecond)
+		}, v.callbacks(), 3000*time.Millisecond)
 		select {
 		case <-ctx.Done():
 			if sess != nil {

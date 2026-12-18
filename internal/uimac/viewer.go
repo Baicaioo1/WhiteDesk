@@ -338,8 +338,9 @@ func (v *macViewer) title() string {
 			hs.Method, hs.CapMs, hs.EncMs, dec, pms, float64(hs.Kbps)/1000)
 	}
 	if st != "" {
-		inProg := strings.HasPrefix(st, "↑") || strings.HasPrefix(st, "↓") || strings.HasPrefix(st, "⟳")
-		if recon || time.Since(at) < 12*time.Second || (inProg && time.Since(at) < 60*time.Second) {
+		inProg := strings.HasPrefix(st, "↑") || strings.HasPrefix(st, "↓") || strings.HasPrefix(st, "⟳") || strings.HasPrefix(st, "⏳")
+		isErr := strings.HasPrefix(st, "✕")
+		if recon || time.Since(at) < 12*time.Second || (isErr && time.Since(at) < 25*time.Second) || (inProg && time.Since(at) < 60*time.Second) {
 			t += "  |  " + st
 		}
 	}
@@ -562,7 +563,7 @@ func (v *macViewer) tryQuickRecoverOrExit() {
 			TempDir:    config.TempDir(),
 			AutoLimit:  autoLim,
 			Clip:       v.clip,
-		}, v.callbacks(), 1200*time.Millisecond)
+		}, v.callbacks(), 3000*time.Millisecond)
 		select {
 		case <-ctx.Done():
 			if sess != nil {
@@ -634,6 +635,7 @@ func (v *macViewer) shutdown(closeWin bool) {
 		cancel()
 	}
 	if sess != nil {
+		sess.CancelTransfers()
 		sess.SetH264Sink(nil)
 		sess.Close()
 	}

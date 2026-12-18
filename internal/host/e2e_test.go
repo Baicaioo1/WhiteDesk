@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -598,5 +599,245 @@ func TestListenAutoFallbackWhenPortBusy(t *testing.T) {
 	defer srv.Close()
 	if gotPort == busyPort || gotPort <= 0 {
 		t.Fatalf("expected fallback port different from busy port %d, got %d", busyPort, gotPort)
+	}
+}
+
+type faultCutConn struct {
+	net.Conn
+	cutWrite bool
+	cutRead  bool
+	limit    int64
+	seen     int64
+	onCut    func()
+	once     sync.Once
+}
+
+func (f *faultCutConn) Write(p []byte) (int, error) {
+	n, err := f.Conn.Write(p)
+	if f.cutWrite && n > 0 {
+		f.seen += int64(n)
+		if f.seen >= f.limit {
+			f.once.Do(func() {
+				if f.onCut != nil {
+					f.onCut()
+				}
+				_ = f.Conn.Close()
+			})
+		}
+	}
+	return n, err
+}
+
+func (f *faultCutConn) Read(p []byte) (int, error) {
+	n, err := f.Conn.Read(p)
+	if f.cutRead && n > 0 {
+		f.seen += int64(n)
+		if f.seen >= f.limit {
+			f.once.Do(func() {
+				if f.onCut != nil {
+					f.onCut()
+				}
+				_ = f.Conn.Close()
+			})
+		}
+	}
+	return n, err
+}
+
+func TestE2EFileTransferAutoResume(t *testing.T) {
+	tmp := t.TempDir()
+	inbox := filepath.Join(tmp, "inbox")
+	vtmp := filepath.Join(tmp, "vtmp")
+	src := filepath.Join(tmp, "src")
+	hsrc := filepath.Join(tmp, "hsrc")
+	os.MkdirAll(inbox, 0o755)
+	os.MkdirAll(vtmp, 0o755)
+	os.MkdirAll(src, 0o755)
+	os.MkdirAll(hsrc, 0o755)
+
+	hclip := newFakeClip()
+	vclip := newFakeClip()
+	srv := &host.Server{
+		Password: "secret",
+		Name:     "resume-host",
+		InboxDir: inbox,
+		TempDir:  filepath.Join(tmp, "htmp"),
+		Screen:   &fakeScreen{pix: make([]byte, 320*240*4), w: 320, h: 240},
+		Input:    &fakeInput{},
+		Clip:     hclip,
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	tcpDial := func(addr string) (net.Conn, error) {
+		return net.DialTimeout("tcp", addr, 3*time.Second)
+	}
+	origDial := proto.DialRaw
+	proto.DialRaw = tcpDial
+	t.Cleanup(func() { proto.DialRaw = origDial })
+
+	sess, err := viewer.Connect(viewer.Options{
+		Addr:      ln.Addr().String(),
+		Password:  "secret",
+		Video:     proto.VideoSettings{Monitor: 0, Mode: proto.ModeBalanced, FPS: 30},
+		TempDir:   vtmp,
+		AutoLimit: 1 << 30,
+		Clip:      vclip,
+	}, viewer.Callbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if sess.Host.FileProto != 2 {
+		t.Fatalf("expected host FileProto=2, got %d", sess.Host.FileProto)
+	}
+
+	// 1. UploadDrop 5 MiB with forced disconnect on the first ChanFile attempt.
+	payload := make([]byte, 5<<20+321)
+	rand.New(rand.NewSource(9)).Read(payload)
+	upPath := filepath.Join(src, "large-upload.bin")
+	if err := os.WriteFile(upPath, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var upDials atomic.Int32
+	var upCut atomic.Bool
+	proto.DialRaw = func(addr string) (net.Conn, error) {
+		nc, err := tcpDial(addr)
+		if err != nil {
+			return nil, err
+		}
+		if upDials.Add(1) == 1 {
+			return &faultCutConn{
+				Conn:     nc,
+				cutWrite: true,
+				limit:    2560 << 10,
+				onCut:    func() { upCut.Store(true) },
+			}, nil
+		}
+		return nc, nil
+	}
+	if err := sess.UploadDrop([]string{upPath}, 0, 0, false); err != nil {
+		t.Fatalf("UploadDrop with forced drop failed: %v", err)
+	}
+	if !upCut.Load() || upDials.Load() < 2 {
+		t.Fatalf("expected upload fault injection & retry, cut=%v dials=%d", upCut.Load(), upDials.Load())
+	}
+	gotUp, err := os.ReadFile(filepath.Join(inbox, "large-upload.bin"))
+	if err != nil || !bytes.Equal(gotUp, payload) {
+		t.Fatal("uploaded file mismatch after auto-resume")
+	}
+	_ = filepath.WalkDir(inbox, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(d.Name(), ".wdpart") {
+			t.Fatalf("leftover .wdpart in inbox: %s", p)
+		}
+		return nil
+	})
+
+	// 2. Download 5 MiB offered by host clipboard with forced disconnect on attempt 1.
+	dlPayload := make([]byte, 5<<20+654)
+	rand.New(rand.NewSource(11)).Read(dlPayload)
+	dlPath := filepath.Join(hsrc, "large-download.bin")
+	if err := os.WriteFile(dlPath, dlPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var dlDials atomic.Int32
+	var dlCut atomic.Bool
+	proto.DialRaw = func(addr string) (net.Conn, error) {
+		nc, err := tcpDial(addr)
+		if err != nil {
+			return nil, err
+		}
+		if dlDials.Add(1) == 1 {
+			return &faultCutConn{
+				Conn:    nc,
+				cutRead: true,
+				limit:   2560 << 10,
+				onCut:   func() { dlCut.Store(true) },
+			}, nil
+		}
+		return nc, nil
+	}
+	hclip.ch <- platform.ClipContent{Files: []string{dlPath}}
+	waitFor(t, "resumed download clip files", func() bool {
+		c, ok := vclip.last()
+		return ok && len(c.Files) == 1 && filepath.Base(c.Files[0]) == "large-download.bin"
+	})
+	if !dlCut.Load() || dlDials.Load() < 2 {
+		t.Fatalf("expected download fault injection & retry, cut=%v dials=%d", dlCut.Load(), dlDials.Load())
+	}
+	vc, _ := vclip.last()
+	gotDL, err := os.ReadFile(vc.Files[0])
+	if err != nil || !bytes.Equal(gotDL, dlPayload) {
+		t.Fatal("downloaded file mismatch after auto-resume")
+	}
+	_ = filepath.WalkDir(vtmp, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(d.Name(), ".wdpart") {
+			t.Fatalf("leftover .wdpart in vtmp: %s", p)
+		}
+		return nil
+	})
+}
+
+func TestE2ELegacyV1Fallback(t *testing.T) {
+	tmp := t.TempDir()
+	inbox := filepath.Join(tmp, "inbox")
+	vtmp := filepath.Join(tmp, "vtmp")
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(inbox, 0o755)
+	os.MkdirAll(vtmp, 0o755)
+	os.MkdirAll(src, 0o755)
+
+	srv := &host.Server{
+		Password: "secret",
+		Name:     "v1-host",
+		InboxDir: inbox,
+		TempDir:  filepath.Join(tmp, "htmp"),
+		Screen:   &fakeScreen{pix: make([]byte, 320*240*4), w: 320, h: 240},
+		Input:    &fakeInput{},
+		Clip:     newFakeClip(),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	origDial := proto.DialRaw
+	proto.DialRaw = func(addr string) (net.Conn, error) {
+		return net.DialTimeout("tcp", addr, 3*time.Second)
+	}
+	t.Cleanup(func() { proto.DialRaw = origDial })
+
+	sess, err := viewer.Connect(viewer.Options{
+		Addr:     ln.Addr().String(),
+		Password: "secret",
+		Video:    proto.VideoSettings{Monitor: 0, Mode: proto.ModeBalanced, FPS: 30},
+		TempDir:  vtmp,
+	}, viewer.Callbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	// Simulate an older v1.2.2 host that does not advertise FileProto=2.
+	sess.Host.FileProto = 0
+
+	p := filepath.Join(src, "legacy.txt")
+	want := []byte("hello legacy peer")
+	os.WriteFile(p, want, 0o644)
+	if err := sess.UploadDrop([]string{p}, 0, 0, false); err != nil {
+		t.Fatalf("legacy v1 UploadDrop failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(inbox, "legacy.txt"))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatal("legacy v1 upload content mismatch")
 	}
 }

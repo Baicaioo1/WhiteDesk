@@ -2,6 +2,8 @@
 package viewer
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"landesk/internal/codec"
@@ -73,6 +76,11 @@ type Session struct {
 	closed    chan struct{}
 	closeOnce sync.Once
 
+	activeTransfers atomic.Int32
+	xferMu          sync.Mutex
+	xferCancel      chan struct{}
+	cancelOnce      sync.Once
+
 	decodeMsSum float64
 	decodeN     int
 
@@ -88,7 +96,7 @@ func Connect(opt Options, cb Callbacks) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{opt: opt, cb: cb, ctrl: ctrl, inq: make(chan outMsg, 4096), moveSig: make(chan struct{}, 1), closed: make(chan struct{}), vs: opt.Video}
+	s := &Session{opt: opt, cb: cb, ctrl: ctrl, inq: make(chan outMsg, 4096), moveSig: make(chan struct{}, 1), closed: make(chan struct{}), xferCancel: make(chan struct{}), vs: opt.Video}
 	if err := ctrl.ReadJSON(proto.MsgHostInfo, &s.Host); err != nil {
 		ctrl.Close()
 		return nil, err
@@ -183,6 +191,11 @@ func SendPowerCommand(addr, password, action, clientName string) error {
 // Close ends the session.
 func (s *Session) Close() { s.fail(nil) }
 
+// CancelTransfers stops any active or retrying file transfer cleanly.
+func (s *Session) CancelTransfers() {
+	s.cancelOnce.Do(func() { close(s.xferCancel) })
+}
+
 func (s *Session) fail(err error) {
 	s.closeOnce.Do(func() {
 		close(s.closed)
@@ -259,8 +272,12 @@ func (s *Session) videoReader() {
 	needIDR := true
 	for {
 		// Host emits MsgStats every 1s on ChanVideo; an 8s read deadline detects
-		// sudden remote OS reboots / Windows Update restarts promptly without TCP hang.
-		s.video.SetReadDeadline(time.Now().Add(8 * time.Second))
+		// sudden remote OS reboots promptly, widening to 15s during bulk file transfers.
+		rd := 8 * time.Second
+		if s.activeTransfers.Load() > 0 {
+			rd = 15 * time.Second
+		}
+		s.video.SetReadDeadline(time.Now().Add(rd))
 		t, b, err := s.video.ReadMsg()
 		if err != nil {
 			s.fail(err)
@@ -624,7 +641,43 @@ func (s *Session) clipLoop() {
 	}
 }
 
-func progressFn(s *Session, verb string) transfer.Progress {
+var retryBackoffs = []time.Duration{
+	1 * time.Second,
+	2 * time.Second,
+	4 * time.Second,
+	6 * time.Second,
+	8 * time.Second,
+}
+
+func newTransferID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func sleepOrCancel(d time.Duration, cancel <-chan struct{}) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-cancel:
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func fmtRate(bytes int64, dur time.Duration) string {
+	if bytes <= 0 || dur <= 0 {
+		return ""
+	}
+	bps := float64(bytes) / dur.Seconds()
+	if bps >= 1<<20 {
+		return fmt.Sprintf("%.1f MB/s", bps/(1<<20))
+	}
+	return fmt.Sprintf("%.0f KB/s", bps/(1<<10))
+}
+
+func progressFn(s *Session, verb string, startAt time.Time, startBase int64) transfer.Progress {
 	return func(done, total int64, name string) {
 		if name == "" {
 			return
@@ -633,8 +686,24 @@ func progressFn(s *Session, verb string) transfer.Progress {
 		if total > 0 {
 			pct = float64(done) * 100 / float64(total)
 		}
+		rate := fmtRate(done-startBase, time.Since(startAt))
+		if rate != "" {
+			s.status("%s %.0f%%  %s / %s  (%s)  %s", verb, pct, host.HumanSize(done), host.HumanSize(total), rate, filepath.Base(name))
+			return
+		}
 		s.status("%s %.0f%%  %s / %s  %s", verb, pct, host.HumanSize(done), host.HumanSize(total), filepath.Base(name))
 	}
+}
+
+func entryPrefix(entries []proto.Entry) []int64 {
+	p := make([]int64, len(entries)+1)
+	for i, e := range entries {
+		p[i+1] = p[i]
+		if !e.Dir {
+			p[i+1] += e.Size
+		}
+	}
+	return p
 }
 
 // Upload sends local files to the host ("drop" or "clip").
@@ -657,10 +726,18 @@ func (s *Session) UploadDrop(paths []string, monX, monY int, hasPos bool) error 
 	return s.uploadWithPos(paths, "drop", monX, monY, hasPos)
 }
 
+func (s *Session) lockTransfer() {
+	if !s.xferMu.TryLock() {
+		s.status("⏳ 等待上一个文件传输完成…")
+		s.xferMu.Lock()
+	}
+}
+
 func (s *Session) uploadWithPos(paths []string, purpose string, dropX, dropY int, hasPos bool) error {
+	s.status("⏳ 正在扫描文件…")
 	entries, total, err := transfer.Scan(paths)
 	if err != nil {
-		s.status("读取文件失败: %v", err)
+		s.status("✕ 读取文件失败: %v", err)
 		return err
 	}
 	n := 0
@@ -669,9 +746,156 @@ func (s *Session) uploadWithPos(paths []string, purpose string, dropX, dropY int
 			n++
 		}
 	}
+	s.lockTransfer()
+	defer s.xferMu.Unlock()
+	s.activeTransfers.Add(1)
+	defer s.activeTransfers.Add(-1)
+
+	if s.Host.FileProto >= 2 {
+		return s.uploadV2(entries, n, total, purpose, dropX, dropY, hasPos)
+	}
+	return s.uploadV1(entries, n, total, purpose, dropX, dropY, hasPos)
+}
+
+func (s *Session) uploadV2(entries []proto.Entry, n int, total int64, purpose string, dropX, dropY int, hasPos bool) error {
+	xferID := newTransferID()
+	prefix := entryPrefix(entries)
+	t0 := time.Now()
+	const maxNoProgress = 5
+	const maxAttempts = 20
+	noProgress := 0
+	var lastErr error
+	var lastDone int64
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		select {
+		case <-s.xferCancel:
+			s.status("✕ 发送已取消")
+			return errors.New("传输已取消")
+		default:
+		}
+
+		c, err := proto.Dial(s.opt.Addr, s.opt.Password, proto.ChanFile)
+		if err != nil {
+			lastErr = err
+			if errors.Is(err, proto.ErrBadPassword) {
+				s.status("✕ 发送失败: %v", err)
+				return err
+			}
+			noProgress++
+			if noProgress >= maxNoProgress {
+				s.status("✕ 发送失败: %v", err)
+				return err
+			}
+			s.status("⏳ 连接中断，正在重试 (%d/%d)…", noProgress, maxNoProgress)
+			if !sleepOrCancel(retryBackoffs[min(noProgress-1, len(retryBackoffs)-1)], s.xferCancel) {
+				s.status("✕ 发送已取消")
+				return errors.New("传输已取消")
+			}
+			continue
+		}
+
+		hdr := proto.FileHeader{
+			Purpose:    purpose,
+			TransferID: xferID,
+			Count:      n,
+			Total:      total,
+			DropX:      dropX,
+			DropY:      dropY,
+			HasDropPos: hasPos,
+			ChunkSize:  transfer.DefaultChunkSize,
+		}
+		c.SetWriteDeadline(time.Now().Add(transfer.IOTimeout))
+		if err := c.WriteJSON(proto.MsgFilePutV2, hdr); err != nil {
+			c.Close()
+			lastErr = err
+		} else {
+			var resume proto.FileResume
+			c.SetReadDeadline(time.Now().Add(transfer.IOTimeout))
+			if err := c.ReadJSON(proto.MsgFileResume, &resume); err != nil {
+				c.Close()
+				lastErr = err
+			} else if !resume.OK {
+				c.Close()
+				msg := resume.Error
+				if msg == "" {
+					msg = "远程拒绝接收文件"
+				}
+				lastErr = errors.New(msg)
+				if resume.Permanent {
+					s.status("✕ 发送失败: %s", msg)
+					return lastErr
+				}
+			} else {
+				var startBase int64
+				if resume.ResumeIndex >= 0 && resume.ResumeIndex < len(prefix) {
+					startBase = prefix[resume.ResumeIndex] + resume.ResumeOffset
+				}
+				if startBase > lastDone {
+					lastDone = startBase
+				}
+				res, adv, sendErr := transfer.SendChunked(c, entries, total, resume.ResumeIndex, resume.ResumeOffset, resume.ChunkSize, progressFn(s, "↑ 发送", time.Now(), startBase))
+				c.Close()
+				if sendErr == nil && res.OK {
+					if purpose == "drop" {
+						dir := res.DestDir
+						if dir == "" {
+							dir = s.Host.Inbox
+							if len(res.Paths) > 0 {
+								dir = filepath.Dir(res.Paths[0])
+							}
+						}
+						if rate := fmtRate(total, time.Since(t0)); rate != "" {
+							s.status("✓ 已发送 %d 个文件 (%s，%s) → %s", n, host.HumanSize(total), rate, dir)
+						} else {
+							s.status("✓ 已发送 %d 个文件 (%s) → %s", n, host.HumanSize(total), dir)
+						}
+					} else {
+						s.status("✓ 本机复制的 %d 个文件已同步，可在远程 Ctrl+V 粘贴", n)
+					}
+					return nil
+				}
+				lastErr = sendErr
+				if lastErr == nil {
+					lastErr = errors.New(res.Error)
+				}
+				if transfer.IsPermanent(sendErr) || res.Permanent || errors.Is(sendErr, proto.ErrBadPassword) {
+					s.status("✕ 发送失败: %v", lastErr)
+					return lastErr
+				}
+				if adv > 0 {
+					lastDone = max(lastDone, startBase+adv)
+					noProgress = 0
+				} else {
+					noProgress++
+				}
+				goto checkRetry
+			}
+		}
+		noProgress++
+	checkRetry:
+		if noProgress >= maxNoProgress {
+			s.status("✕ 发送失败: %v", lastErr)
+			return lastErr
+		}
+		pct := 0.0
+		if total > 0 {
+			pct = float64(lastDone) * 100 / float64(total)
+		}
+		s.status("⏳ 连接中断，正在从 %.0f%% 断点续传 (%d/%d)…", pct, noProgress, maxNoProgress)
+		if !sleepOrCancel(retryBackoffs[min(max(0, noProgress-1), len(retryBackoffs)-1)], s.xferCancel) {
+			s.status("✕ 发送已取消")
+			return errors.New("传输已取消")
+		}
+	}
+	s.status("✕ 发送失败: %v", lastErr)
+	return lastErr
+}
+
+func (s *Session) uploadV1(entries []proto.Entry, n int, total int64, purpose string, dropX, dropY int, hasPos bool) error {
 	c, err := proto.Dial(s.opt.Addr, s.opt.Password, proto.ChanFile)
 	if err != nil {
-		s.status("传输连接失败: %v", err)
+		s.status("✕ 传输连接失败: %v", err)
 		return err
 	}
 	defer c.Close()
@@ -684,19 +908,20 @@ func (s *Session) uploadWithPos(paths []string, purpose string, dropX, dropY int
 		HasDropPos: hasPos,
 	}
 	if err := c.WriteJSON(proto.MsgFilePut, hdr); err != nil {
+		s.status("✕ 发送失败: %v", err)
 		return err
 	}
-	if err := transfer.Send(c, entries, total, progressFn(s, "↑ 发送")); err != nil {
-		s.status("发送失败: %v", err)
+	if err := transfer.Send(c, entries, total, progressFn(s, "↑ 发送", time.Now(), 0)); err != nil {
+		s.status("✕ 发送失败: %v", err)
 		return err
 	}
 	var res proto.FileResult
 	if err := c.ReadJSON(proto.MsgResult, &res); err != nil {
-		s.status("发送失败: %v", err)
+		s.status("✕ 发送失败: %v", err)
 		return err
 	}
 	if !res.OK {
-		s.status("远程保存失败: %s", res.Error)
+		s.status("✕ 远程保存失败: %s", res.Error)
 		return errors.New(res.Error)
 	}
 	if purpose == "drop" {
@@ -716,27 +941,161 @@ func (s *Session) uploadWithPos(paths []string, purpose string, dropX, dropY int
 
 // Download fetches files the host offered and puts them on the local clipboard.
 func (s *Session) Download(off proto.ClipFilesOffer) ([]string, error) {
+	s.lockTransfer()
+	defer s.xferMu.Unlock()
+	s.activeTransfers.Add(1)
+	defer s.activeTransfers.Add(-1)
+	host.CleanTemp(s.opt.TempDir)
+
+	dest := filepath.Join(s.opt.TempDir, "clip", off.ID)
+	if s.Host.FileProto >= 2 {
+		return s.downloadV2(off, dest)
+	}
+	return s.downloadV1(off, dest)
+}
+
+func (s *Session) downloadV2(off proto.ClipFilesOffer, dest string) ([]string, error) {
+	xferID := newTransferID()
+	st := transfer.NewReceiveState(dest, false, xferID)
+	t0 := time.Now()
+	const maxNoProgress = 5
+	const maxAttempts = 20
+	noProgress := 0
+	var lastErr error
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		select {
+		case <-s.xferCancel:
+			st.CleanupPartial()
+			s.status("✕ 下载已取消")
+			return nil, errors.New("传输已取消")
+		default:
+		}
+
+		st.VerifyOnDisk()
+		c, err := proto.Dial(s.opt.Addr, s.opt.Password, proto.ChanFile)
+		if err != nil {
+			lastErr = err
+			if errors.Is(err, proto.ErrBadPassword) {
+				st.CleanupPartial()
+				s.status("✕ 下载失败: %v", err)
+				return nil, err
+			}
+			noProgress++
+			if noProgress >= maxNoProgress {
+				st.CleanupPartial()
+				s.status("✕ 下载失败: %v", err)
+				return nil, err
+			}
+			s.status("⏳ 连接中断，正在重试 (%d/%d)…", noProgress, maxNoProgress)
+			if !sleepOrCancel(retryBackoffs[min(noProgress-1, len(retryBackoffs)-1)], s.xferCancel) {
+				st.CleanupPartial()
+				s.status("✕ 下载已取消")
+				return nil, errors.New("传输已取消")
+			}
+			continue
+		}
+
+		c.SetWriteDeadline(time.Now().Add(transfer.IOTimeout))
+		if err := c.WriteJSON(proto.MsgFileGetV2, proto.FileHeader{
+			ID:           off.ID,
+			TransferID:   xferID,
+			ChunkSize:    transfer.DefaultChunkSize,
+			ResumeIndex:  st.ResumeIndex(),
+			ResumeOffset: st.ResumeOffset(),
+			ResumePath:   st.ResumePath(),
+		}); err != nil {
+			c.Close()
+			lastErr = err
+		} else {
+			var hdr proto.FileHeader
+			c.SetReadDeadline(time.Now().Add(transfer.IOTimeout))
+			if err := c.ReadJSON(proto.MsgFileHeader, &hdr); err != nil {
+				c.Close()
+				lastErr = err
+			} else if hdr.Error != "" {
+				c.Close()
+				st.CleanupPartial()
+				s.status("✕ 下载失败: %s", hdr.Error)
+				return nil, errors.New(hdr.Error)
+			} else {
+				startBase := st.CompletedBytes()
+				tops, adv, perm, rerr := transfer.ReceiveChunked(c, st, hdr.Total, progressFn(s, "↓ 接收", time.Now(), startBase))
+				if rerr == nil {
+					c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+					_ = c.WriteJSON(proto.MsgResult, proto.FileResult{OK: true})
+					c.Close()
+					s.setLocalClip(platform.ClipContent{Files: tops})
+					if rate := fmtRate(hdr.Total, time.Since(t0)); rate != "" {
+						s.status("✓ 远程复制的 %d 个文件 (%s，%s) 已就绪，可在本机 Ctrl+V 粘贴", off.Count, host.HumanSize(hdr.Total), rate)
+					} else {
+						s.status("✓ 远程复制的 %d 个文件 (%s) 已就绪，可在本机 Ctrl+V 粘贴", off.Count, host.HumanSize(hdr.Total))
+					}
+					return tops, nil
+				}
+				c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+				_ = c.WriteJSON(proto.MsgResult, proto.FileResult{OK: false, Permanent: perm, Error: rerr.Error()})
+				c.Close()
+				lastErr = rerr
+				if perm {
+					st.CleanupPartial()
+					s.status("✕ 下载失败: %v", rerr)
+					return nil, rerr
+				}
+				if adv > 0 {
+					noProgress = 0
+				} else {
+					noProgress++
+				}
+				goto checkDlRetry
+			}
+		}
+		noProgress++
+	checkDlRetry:
+		if noProgress >= maxNoProgress {
+			st.CleanupPartial()
+			s.status("✕ 下载失败: %v", lastErr)
+			return nil, lastErr
+		}
+		pct := 0.0
+		if off.Total > 0 {
+			pct = float64(st.CompletedBytes()) * 100 / float64(off.Total)
+		}
+		s.status("⏳ 连接中断，正在从 %.0f%% 断点续传 (%d/%d)…", pct, noProgress, maxNoProgress)
+		if !sleepOrCancel(retryBackoffs[min(max(0, noProgress-1), len(retryBackoffs)-1)], s.xferCancel) {
+			st.CleanupPartial()
+			s.status("✕ 下载已取消")
+			return nil, errors.New("传输已取消")
+		}
+	}
+	st.CleanupPartial()
+	s.status("✕ 下载失败: %v", lastErr)
+	return nil, lastErr
+}
+
+func (s *Session) downloadV1(off proto.ClipFilesOffer, dest string) ([]string, error) {
 	c, err := proto.Dial(s.opt.Addr, s.opt.Password, proto.ChanFile)
 	if err != nil {
-		s.status("传输连接失败: %v", err)
+		s.status("✕ 传输连接失败: %v", err)
 		return nil, err
 	}
 	defer c.Close()
 	if err := c.WriteJSON(proto.MsgFileGet, proto.FileHeader{ID: off.ID}); err != nil {
+		s.status("✕ 下载失败: %v", err)
 		return nil, err
 	}
 	var hdr proto.FileHeader
 	if err := c.ReadJSON(proto.MsgFileHeader, &hdr); err != nil {
+		s.status("✕ 下载失败: %v", err)
 		return nil, err
 	}
 	if hdr.Error != "" {
-		s.status("下载失败: %s", hdr.Error)
+		s.status("✕ 下载失败: %s", hdr.Error)
 		return nil, errors.New(hdr.Error)
 	}
-	dest := filepath.Join(s.opt.TempDir, "clip", off.ID)
-	tops, err := transfer.Receive(c, dest, false, hdr.Total, progressFn(s, "↓ 接收"))
+	tops, err := transfer.Receive(c, dest, false, hdr.Total, progressFn(s, "↓ 接收", time.Now(), 0))
 	if err != nil {
-		s.status("下载失败: %v", err)
+		s.status("✕ 下载失败: %v", err)
 		return nil, err
 	}
 	s.setLocalClip(platform.ClipContent{Files: tops})

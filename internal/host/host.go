@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"landesk/internal/codec"
@@ -47,16 +48,43 @@ type Server struct {
 	OnClients     func(n int)
 	OnControllers func(names []string)
 
-	tlsCfg    *tls.Config
-	ln        net.Listener
-	mu        sync.Mutex
-	ctrls     map[*proto.Conn]string
-	offers    map[string][]string
-	offerIDs  []string
-	lastSet   string
-	lastSent  string
-	clipSetCh chan clipSetReq
-	closed    chan struct{}
+	tlsCfg       *tls.Config
+	ln           net.Listener
+	mu           sync.Mutex
+	ctrls        map[*proto.Conn]string
+	offers       map[string][]string
+	offerIDs     []string
+	inTransfers  map[string]*hostIncoming
+	outTransfers map[string]*hostOutgoing
+	clipGen      atomic.Uint64
+	lastSet      string
+	lastSent     string
+	clipSetCh    chan clipSetReq
+	closed       chan struct{}
+}
+
+type hostIncoming struct {
+	mu         sync.Mutex
+	connMu     sync.Mutex
+	activeConn *proto.Conn
+	dest       string
+	purpose    string
+	count      int
+	total      int64
+	state      *transfer.ReceiveState
+	lastActive time.Time
+	done       bool
+}
+
+type hostOutgoing struct {
+	mu         sync.Mutex
+	connMu     sync.Mutex
+	activeConn *proto.Conn
+	entries    []proto.Entry
+	total      int64
+	count      int
+	lastActive time.Time
+	done       bool
 }
 
 type clipSetReq struct {
@@ -206,6 +234,8 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.ln = ln
 	s.ctrls = map[*proto.Conn]string{}
 	s.offers = map[string][]string{}
+	s.inTransfers = map[string]*hostIncoming{}
+	s.outTransfers = map[string]*hostOutgoing{}
 	s.clipSetCh = make(chan clipSetReq, 16)
 	s.closed = make(chan struct{})
 	if s.WakeDisplay != nil {
@@ -214,6 +244,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	go s.acceptLoop()
 	go s.clipSetterLoop()
 	go s.clipLoop()
+	go s.transferReaper()
 	return nil
 }
 
@@ -232,6 +263,12 @@ func (s *Server) Close() {
 	for c := range s.ctrls {
 		ctrls = append(ctrls, c)
 	}
+	inTrs := make([]*hostIncoming, 0, len(s.inTransfers))
+	for _, tr := range s.inTransfers {
+		inTrs = append(inTrs, tr)
+	}
+	s.inTransfers = map[string]*hostIncoming{}
+	s.outTransfers = map[string]*hostOutgoing{}
 	s.mu.Unlock()
 	for _, c := range ctrls {
 		c.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
@@ -241,6 +278,18 @@ func (s *Server) Close() {
 	s.ln.Close()
 	for _, c := range ctrls {
 		c.Close()
+	}
+	for _, tr := range inTrs {
+		tr.connMu.Lock()
+		ac := tr.activeConn
+		tr.connMu.Unlock()
+		if ac != nil {
+			_ = ac.Close()
+		}
+		if tr.mu.TryLock() {
+			tr.state.CleanupPartial()
+			tr.mu.Unlock()
+		}
 	}
 }
 
@@ -300,11 +349,12 @@ func (s *Server) handleControl(c *proto.Conn) {
 		s.SwitchDesktop()
 	}
 	if err := c.WriteJSON(proto.MsgHostInfo, proto.HostInfo{
-		Name:     s.getName(),
-		DeviceID: s.DeviceID,
-		Elevated: s.Elevated,
-		Inbox:    s.InboxDir,
-		OS:       runtime.GOOS,
+		Name:      s.getName(),
+		DeviceID:  s.DeviceID,
+		Elevated:  s.Elevated,
+		Inbox:     s.InboxDir,
+		OS:        runtime.GOOS,
+		FileProto: 2,
 	}); err != nil {
 		return
 	}
@@ -537,27 +587,37 @@ func (s *Server) clipLoop() {
 			continue
 		}
 		if len(cc.Files) > 0 {
-			entries, total, err := transfer.Scan(cc.Files)
-			if err != nil {
-				continue
-			}
-			n := 0
-			for _, e := range entries {
-				if !e.Dir {
-					n++
+			gen := s.clipGen.Add(1)
+			files := append([]string(nil), cc.Files...)
+			go func() {
+				defer s.recoverSession("clipScan")
+				entries, total, err := transfer.Scan(files)
+				if err != nil || s.clipGen.Load() != gen {
+					return
 				}
-			}
-			id := randID()
-			s.mu.Lock()
-			s.offers[id] = cc.Files
-			s.offerIDs = append(s.offerIDs, id)
-			if len(s.offerIDs) > 16 {
-				delete(s.offers, s.offerIDs[0])
-				s.offerIDs = s.offerIDs[1:]
-			}
-			s.mu.Unlock()
-			s.broadcast(proto.MsgClipFiles, proto.ClipFilesOffer{ID: id, Names: transfer.TopNames(cc.Files), Count: n, Total: total})
+				n := 0
+				for _, e := range entries {
+					if !e.Dir {
+						n++
+					}
+				}
+				id := randID()
+				s.mu.Lock()
+				if s.clipGen.Load() != gen {
+					s.mu.Unlock()
+					return
+				}
+				s.offers[id] = files
+				s.offerIDs = append(s.offerIDs, id)
+				if len(s.offerIDs) > 16 {
+					delete(s.offers, s.offerIDs[0])
+					s.offerIDs = s.offerIDs[1:]
+				}
+				s.mu.Unlock()
+				s.broadcast(proto.MsgClipFiles, proto.ClipFilesOffer{ID: id, Names: transfer.TopNames(files), Count: n, Total: total})
+			}()
 		} else {
+			s.clipGen.Add(1)
 			s.broadcast(proto.MsgClip, proto.ClipData{Text: cc.Text, HasText: cc.HasText, DIB: cc.DIB})
 		}
 	}
@@ -622,6 +682,262 @@ func (s *Server) handleFile(c *proto.Conn) {
 		}
 		// wait for the peer to close so all data is delivered
 		c.ReadMsg()
+	case proto.MsgFilePutV2:
+		s.handleFilePutV2(c, hdr, who)
+	case proto.MsgFileGetV2:
+		s.handleFileGetV2(c, hdr, who)
+	}
+}
+
+func (s *Server) handleFilePutV2(c *proto.Conn, hdr proto.FileHeader, who string) {
+	tid := hdr.TransferID
+	if tid == "" {
+		tid = randID()
+	}
+	s.mu.Lock()
+	tr := s.inTransfers[tid]
+	if tr == nil {
+		dest, unique := s.InboxDir, true
+		switch hdr.Purpose {
+		case "clip":
+			CleanTemp(s.TempDir)
+			dest, unique = filepath.Join(s.TempDir, "clip", randID()), false
+		case "drop":
+			if hdr.HasDropPos && s.DropResolver != nil {
+				if cand := s.DropResolver(hdr.DropX, hdr.DropY, s.InboxDir); writableDir(cand) {
+					dest = cand
+				}
+			}
+		}
+		tr = &hostIncoming{
+			dest:       dest,
+			purpose:    hdr.Purpose,
+			count:      hdr.Count,
+			total:      hdr.Total,
+			state:      transfer.NewReceiveState(dest, unique, tid),
+			lastActive: time.Now(),
+		}
+		s.inTransfers[tid] = tr
+	}
+	s.mu.Unlock()
+
+	tr.connMu.Lock()
+	prev := tr.activeConn
+	tr.activeConn = c
+	tr.connMu.Unlock()
+	if prev != nil && prev != c {
+		_ = prev.Close()
+	}
+
+	tr.mu.Lock()
+	defer func() {
+		tr.mu.Unlock()
+		tr.connMu.Lock()
+		if tr.activeConn == c {
+			tr.activeConn = nil
+		}
+		tr.connMu.Unlock()
+	}()
+
+	if tr.done {
+		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = c.WriteJSON(proto.MsgFileResume, proto.FileResume{OK: false, Permanent: true, Error: "传输已结束或已取消"})
+		return
+	}
+
+	tr.state.VerifyOnDisk()
+	tr.lastActive = time.Now()
+	chunkSize := transfer.ClampChunkSize(hdr.ChunkSize)
+	c.SetWriteDeadline(time.Now().Add(transfer.IOTimeout))
+	if err := c.WriteJSON(proto.MsgFileResume, proto.FileResume{
+		OK:           true,
+		DestDir:      tr.dest,
+		ChunkSize:    chunkSize,
+		ResumeIndex:  tr.state.ResumeIndex(),
+		ResumeOffset: tr.state.ResumeOffset(),
+		ResumePath:   tr.state.ResumePath(),
+	}); err != nil {
+		return
+	}
+
+	tops, _, perm, err := transfer.ReceiveChunked(c, tr.state, hdr.Total, nil)
+	if err != nil {
+		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = c.WriteJSON(proto.MsgResult, proto.FileResult{OK: false, Error: err.Error(), Permanent: perm})
+		if perm {
+			tr.done = true
+			tr.state.CleanupPartial()
+			s.mu.Lock()
+			if s.inTransfers[tid] == tr {
+				delete(s.inTransfers, tid)
+			}
+			s.mu.Unlock()
+			s.logf("接收 %s 的文件失败: %v", who, err)
+		} else {
+			tr.lastActive = time.Now()
+			s.logf("接收 %s 的文件中断（已保留断点 %s），等待续传: %v", who, HumanSize(tr.state.CompletedBytes()), err)
+		}
+		return
+	}
+
+	tr.done = true
+	s.mu.Lock()
+	if s.inTransfers[tid] == tr {
+		delete(s.inTransfers, tid)
+	}
+	s.mu.Unlock()
+	c.SetWriteDeadline(time.Now().Add(transfer.IOTimeout))
+	_ = c.WriteJSON(proto.MsgResult, proto.FileResult{OK: true, Paths: tops, DestDir: tr.dest})
+	if tr.purpose == "drop" {
+		s.logf("收到 %s 拖入的 %d 个文件 (%s) → %s", who, tr.count, HumanSize(tr.total), tr.dest)
+	} else if len(tops) > 0 {
+		s.setClip(platform.ClipContent{Files: tops})
+	}
+}
+
+func (s *Server) handleFileGetV2(c *proto.Conn, hdr proto.FileHeader, who string) {
+	tid := hdr.TransferID
+	if tid == "" {
+		tid = randID()
+	}
+	s.mu.Lock()
+	out := s.outTransfers[tid]
+	paths := s.offers[hdr.ID]
+	s.mu.Unlock()
+
+	if out == nil {
+		if paths == nil {
+			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = c.WriteJSON(proto.MsgFileHeader, proto.FileHeader{Error: "文件已失效，请重新复制"})
+			return
+		}
+		entries, total, err := transfer.Scan(paths)
+		if err != nil {
+			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = c.WriteJSON(proto.MsgFileHeader, proto.FileHeader{Error: err.Error()})
+			return
+		}
+		n := 0
+		for _, e := range entries {
+			if !e.Dir {
+				n++
+			}
+		}
+		s.mu.Lock()
+		out = s.outTransfers[tid]
+		if out == nil {
+			out = &hostOutgoing{entries: entries, total: total, count: n, lastActive: time.Now()}
+			s.outTransfers[tid] = out
+		}
+		s.mu.Unlock()
+	}
+
+	out.connMu.Lock()
+	prev := out.activeConn
+	out.activeConn = c
+	out.connMu.Unlock()
+	if prev != nil && prev != c {
+		_ = prev.Close()
+	}
+
+	out.mu.Lock()
+	defer func() {
+		out.mu.Unlock()
+		out.connMu.Lock()
+		if out.activeConn == c {
+			out.activeConn = nil
+		}
+		out.connMu.Unlock()
+	}()
+
+	if out.done {
+		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = c.WriteJSON(proto.MsgFileHeader, proto.FileHeader{Error: "传输已结束，请重新复制"})
+		return
+	}
+
+	startIdx := hdr.ResumeIndex
+	startOff := hdr.ResumeOffset
+	if startIdx < 0 || startIdx > len(out.entries) || startOff < 0 ||
+		(startIdx < len(out.entries) && hdr.ResumePath != "" && out.entries[startIdx].Path != hdr.ResumePath) ||
+		(startIdx < len(out.entries) && startOff > out.entries[startIdx].Size) {
+		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = c.WriteJSON(proto.MsgFileHeader, proto.FileHeader{Error: "断点状态已失效，请重新复制"})
+		return
+	}
+
+	out.lastActive = time.Now()
+	chunkSize := transfer.ClampChunkSize(hdr.ChunkSize)
+	c.SetWriteDeadline(time.Now().Add(transfer.IOTimeout))
+	if err := c.WriteJSON(proto.MsgFileHeader, proto.FileHeader{
+		ID:           hdr.ID,
+		TransferID:   tid,
+		Count:        out.count,
+		Total:        out.total,
+		ChunkSize:    chunkSize,
+		ResumeIndex:  startIdx,
+		ResumeOffset: startOff,
+	}); err != nil {
+		return
+	}
+
+	res, _, err := transfer.SendChunked(c, out.entries, out.total, startIdx, startOff, chunkSize, nil)
+	if (err == nil && res.OK) || transfer.IsPermanent(err) || res.Permanent {
+		out.done = true
+		s.mu.Lock()
+		if s.outTransfers[tid] == out {
+			delete(s.outTransfers, tid)
+		}
+		s.mu.Unlock()
+		if err != nil {
+			s.logf("向 %s 发送文件失败: %v", who, err)
+		}
+		return
+	}
+	out.lastActive = time.Now()
+	if err != nil {
+		s.logf("向 %s 发送文件中断，等待续传: %v", who, err)
+	}
+}
+
+func (s *Server) transferReaper() {
+	defer s.recoverSession("transferReaper")
+	tk := time.NewTicker(2 * time.Minute)
+	defer tk.Stop()
+	for {
+		select {
+		case <-s.closed:
+			return
+		case <-tk.C:
+			cutoff := time.Now().Add(-15 * time.Minute)
+			var expired []*hostIncoming
+			s.mu.Lock()
+			for k, tr := range s.inTransfers {
+				tr.connMu.Lock()
+				busy := tr.activeConn != nil
+				tr.connMu.Unlock()
+				if !busy && tr.lastActive.Before(cutoff) {
+					delete(s.inTransfers, k)
+					expired = append(expired, tr)
+				}
+			}
+			for k, out := range s.outTransfers {
+				out.connMu.Lock()
+				busy := out.activeConn != nil
+				out.connMu.Unlock()
+				if !busy && out.lastActive.Before(cutoff) {
+					delete(s.outTransfers, k)
+				}
+			}
+			s.mu.Unlock()
+			for _, tr := range expired {
+				if tr.mu.TryLock() {
+					tr.done = true
+					tr.state.CleanupPartial()
+					tr.mu.Unlock()
+				}
+			}
+		}
 	}
 }
 
@@ -1076,16 +1392,59 @@ func (s *Server) handleVideo(c *proto.Conn) {
 	}
 }
 
-// CleanTemp removes clipboard transfer leftovers older than a day.
+// CleanTemp removes clipboard transfer leftovers older than a day, and trims
+// older (>10 min) cache folders if total size exceeds 4 GiB.
 func CleanTemp(dir string) {
 	clip := filepath.Join(dir, "clip")
 	ents, err := os.ReadDir(clip)
 	if err != nil {
 		return
 	}
-	for _, e := range ents {
-		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
-			os.RemoveAll(filepath.Join(clip, e.Name()))
-		}
+	type item struct {
+		path    string
+		modTime time.Time
+		size    int64
 	}
+	var kept []item
+	var totalSize int64
+	for _, e := range ents {
+		p := filepath.Join(clip, e.Name())
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(p)
+			continue
+		}
+		sz := dirSize(p)
+		totalSize += sz
+		kept = append(kept, item{path: p, modTime: info.ModTime(), size: sz})
+	}
+	const budget int64 = 4 << 30
+	if totalSize <= budget || len(kept) <= 2 {
+		return
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].modTime.Before(kept[j].modTime) })
+	for i := 0; i < len(kept)-2 && totalSize > budget; i++ {
+		if time.Since(kept[i].modTime) <= 10*time.Minute {
+			break
+		}
+		_ = os.RemoveAll(kept[i].path)
+		totalSize -= kept[i].size
+	}
+}
+
+func dirSize(path string) int64 {
+	var sz int64
+	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			sz += info.Size()
+		}
+		return nil
+	})
+	return sz
 }

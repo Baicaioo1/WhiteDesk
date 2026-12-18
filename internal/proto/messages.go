@@ -56,11 +56,12 @@ type Stats struct {
 
 // HostInfo is sent on the control channel when it opens.
 type HostInfo struct {
-	Name     string `json:"name"`
-	DeviceID string `json:"id,omitempty"`
-	Elevated bool   `json:"elevated"`
-	Inbox    string `json:"inbox"`
-	OS       string `json:"os,omitempty"`
+	Name      string `json:"name"`
+	DeviceID  string `json:"id,omitempty"`
+	Elevated  bool   `json:"elevated"`
+	Inbox     string `json:"inbox"`
+	OS        string `json:"os,omitempty"`
+	FileProto int    `json:"fileProto,omitempty"` // 2 = chunked resumable with CRC32
 }
 
 // ClientInfo identifies the controlling computer to the controlled host.
@@ -98,18 +99,36 @@ type Notice struct {
 
 // FileHeader starts a transfer.
 type FileHeader struct {
-	Purpose    string `json:"purpose,omitempty"` // "drop" or "clip"
-	ID         string `json:"id,omitempty"`
-	Count      int    `json:"count"`
-	Total      int64  `json:"total"`
-	DropX      int    `json:"dropX,omitempty"`
-	DropY      int    `json:"dropY,omitempty"`
-	HasDropPos bool   `json:"hasDropPos,omitempty"`
-	Error      string `json:"error,omitempty"`
+	Purpose      string `json:"purpose,omitempty"` // "drop" or "clip"
+	ID           string `json:"id,omitempty"`
+	TransferID   string `json:"transferId,omitempty"`
+	Count        int    `json:"count"`
+	Total        int64  `json:"total"`
+	DropX        int    `json:"dropX,omitempty"`
+	DropY        int    `json:"dropY,omitempty"`
+	HasDropPos   bool   `json:"hasDropPos,omitempty"`
+	ChunkSize    int    `json:"chunkSize,omitempty"`
+	ResumeIndex  int    `json:"resumeIndex,omitempty"`
+	ResumeOffset int64  `json:"resumeOffset,omitempty"`
+	ResumePath   string `json:"resumePath,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// FileResume replies to MsgFilePutV2 with the receiver's resume cursor.
+type FileResume struct {
+	OK           bool   `json:"ok"`
+	Error        string `json:"error,omitempty"`
+	Permanent    bool   `json:"permanent,omitempty"`
+	DestDir      string `json:"destDir,omitempty"`
+	ChunkSize    int    `json:"chunkSize,omitempty"`
+	ResumeIndex  int    `json:"resumeIndex,omitempty"`
+	ResumeOffset int64  `json:"resumeOffset,omitempty"`
+	ResumePath   string `json:"resumePath,omitempty"`
 }
 
 // Entry is one file or directory inside a transfer.
 type Entry struct {
+	Index int    `json:"idx,omitempty"`
 	Path  string `json:"path"` // slash separated, relative
 	Size  int64  `json:"size"`
 	Dir   bool   `json:"dir,omitempty"`
@@ -117,12 +136,51 @@ type Entry struct {
 	Src   string `json:"-"`               // local source path (sender only)
 }
 
-// FileResult finishes a PUT.
+// FileResult finishes a PUT or GET.
 type FileResult struct {
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Paths   []string `json:"paths,omitempty"`
-	DestDir string   `json:"destDir,omitempty"`
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error,omitempty"`
+	Permanent bool     `json:"permanent,omitempty"`
+	Paths     []string `json:"paths,omitempty"`
+	DestDir   string   `json:"destDir,omitempty"`
+}
+
+// ---- compact binary file chunk headers ----
+
+// EncFileChunkHeader encodes (entryIdx, offset, crc32) into a 16-byte header.
+func EncFileChunkHeader(entryIdx uint32, offset int64, crc uint32) [16]byte {
+	var b [16]byte
+	binary.LittleEndian.PutUint32(b[0:4], entryIdx)
+	binary.LittleEndian.PutUint64(b[4:12], uint64(offset))
+	binary.LittleEndian.PutUint32(b[12:16], crc)
+	return b
+}
+
+// DecFileChunkHeader decodes a MsgFileChunk payload into header fields and raw data.
+func DecFileChunkHeader(b []byte) (entryIdx uint32, offset int64, crc uint32, data []byte, err error) {
+	if len(b) < 16 {
+		return 0, 0, 0, nil, errShort
+	}
+	entryIdx = binary.LittleEndian.Uint32(b[0:4])
+	offset = int64(binary.LittleEndian.Uint64(b[4:12]))
+	crc = binary.LittleEndian.Uint32(b[12:16])
+	return entryIdx, offset, crc, b[16:], nil
+}
+
+// EncFileChunkAck encodes (entryIdx, offset) into a 12-byte ACK payload.
+func EncFileChunkAck(entryIdx uint32, offset int64) [12]byte {
+	var b [12]byte
+	binary.LittleEndian.PutUint32(b[0:4], entryIdx)
+	binary.LittleEndian.PutUint64(b[4:12], uint64(offset))
+	return b
+}
+
+// DecFileChunkAck decodes a MsgFileChunkAck payload.
+func DecFileChunkAck(b []byte) (entryIdx uint32, offset int64, err error) {
+	if len(b) != 12 {
+		return 0, 0, errShort
+	}
+	return binary.LittleEndian.Uint32(b[0:4]), int64(binary.LittleEndian.Uint64(b[4:12])), nil
 }
 
 // ---- compact binary input events ----

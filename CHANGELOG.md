@@ -2,6 +2,20 @@
 
 WhiteDesk 的版本变更记录。每次发布新版时，`scripts/sync_readme.py` 会自动读取本文件顶部最新条目，同步更新中英文 README 的「最新更新 / What's New」卡片以及 GitHub Release 发布说明。
 
+## [v1.2.3] - 2026-12-19
+
+### 中文更新摘要
+- **分块校验与断线自动断点续传（文件通道 v2）**：大文件按 `2 MB` 分块并附带 IEEE CRC32 校验与滑动 ACK 窗口，写入 `.wdpart` 临时文件后原子重命名（兼容 Windows 杀毒短暂锁定重试），局域网抖动或断开时自动从断点续传，不再丢失已传进度；同时完全兼容 `v1.2.2` 及更早版本。
+- **传输吞吐与稳定性优化**：`ChanFile` 独立调优为 `2 MB` TCP 收发缓冲与 `256 KB` I/O 缓冲并增加滚动超时；大文件满速传输期间放宽视频心跳超时与重连窗口，避免误断开远控会话；真实错误（如磁盘空间不足、权限不足）即时回传不再被 `broken pipe` 掩盖。
+- **修复 macOS 拖拽发送与多处细节**：修正 macOS Cocoa `performDragOperation:` 选择器拼写并补全 `draggingUpdated:`（此前拖放文件不会触发发送）；剪贴板文件扫描改为异步避免阻塞文本/图片同步；传输标题栏实时显示速率与重试状态；新增临时目录 `4 GB` 容量预算清理。
+
+### Highlights (EN)
+- **Chunked CRC32 file transfers with auto-resume (protocol v2)**: Streams files in `2 MB` CRC32-verified chunks with a sliding ACK window into `.wdpart` staging files with atomic rename (including retry backoff for transient Windows AV locks). Transient LAN drops resume automatically from the exact byte offset without losing progress, while remaining backward-compatible with `v1.2.2` peers.
+- **Throughput & session resilience**: Tuned `ChanFile` sockets to `2 MB` TCP buffers and `256 KB` bufio buffers with rolling I/O deadlines, widened video heartbeat/reconnect timeouts during active bulk transfers so LAN saturation no longer kills sessions, and surfaced remote permanent errors (e.g. disk full, permission denied) immediately instead of masking them as `broken pipe`.
+- **macOS drag-and-drop fix & polish**: Fixed the Cocoa `performDragOperation:` selector typo and added `draggingUpdated:` so macOS drag-and-drop uploads fire properly; made host clipboard file scanning asynchronous, added live transfer speed & retry status in the viewer title bar, and added a `4 GB` clipboard temp-cache budget.
+
+---
+
 ## [v1.2.2] - 2026-12-16
 
 ### 中文更新摘要
