@@ -152,6 +152,7 @@ type viewerWin struct {
 	dpi            int
 	barSurf        *win.MemSurface
 	barHover       bool
+	inTopBar       bool
 	btnRect        win.RECT
 	barFont        uintptr
 	barFontBold    uintptr
@@ -986,7 +987,8 @@ func (v *viewerWin) resizeToPreset(hwnd uintptr, preset string, keepOrigin bool,
 	_, work := win.MonitorRectForWindow(hwnd)
 	ww, wh := int(work.Right-work.Left), int(work.Bottom-work.Top)
 
-	cw, ch, ok := config.PresetVideoSize(preset, info.W, info.H, float64(max(96, v.dpi))/96.0)
+	// Win32 uses PER_MONITOR_AWARE_V2 physical pixels, so scale=1.0 gives exact 1:1.
+	cw, ch, ok := config.PresetVideoSize(preset, info.W, info.H, 1.0)
 	if !ok {
 		v.fitWindow()
 		return
@@ -1054,8 +1056,13 @@ func (v *viewerWin) saveWindowBounds(checkResize bool) {
 		Maximized: win.IsZoomed(hwnd),
 		Valid:     true,
 	}
+	prev, hadPrev := v.cfg.LookupViewerWindow(v.hostDevID, v.addr, v.hostName)
+	needPresetFlip := resized && config.NormalizeViewerPreset(v.cfg.ViewerPreset) != config.PresetRemember
+	if hadPrev && prev == b && !needPresetFlip {
+		return
+	}
 	v.cfg.SaveViewerWindow(v.hostDevID, v.addr, v.hostName, b)
-	if resized && config.NormalizeViewerPreset(v.cfg.ViewerPreset) != config.PresetRemember {
+	if needPresetFlip {
 		v.cfg.ViewerPreset = config.PresetRemember
 		v.updateMenuChecks()
 	}
@@ -1107,11 +1114,13 @@ func (v *viewerWin) paint(hwnd uintptr) {
 	cr := win.ClientRect(hwnd)
 	cw, ch := int(cr.Right), int(cr.Bottom)
 	black := win.GetStockObject(win.BLACK_BRUSH)
+	// Paint top bar BEFORE locking v.sess.WithFrame (barSummary calls v.sess.Info,
+	// which acquires the same fbMu mutex and would self-deadlock inside WithFrame).
+	bh := v.topBarHeight()
+	if bh > 0 {
+		v.paintTopBar(hdc, cw)
+	}
 	v.sess.WithFrame(func(fb []byte, w, h int) {
-		bh := v.topBarHeight()
-		if bh > 0 {
-			v.paintTopBar(hdc, cw)
-		}
 		vh := max(0, ch-bh)
 		dx, dy, dw, dh := layout(cw, vh, w, h)
 		dy += bh
@@ -1222,22 +1231,29 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 				win.SetCursor(win.LoadCursor(win.IDC_HAND))
 				return 1, true
 			}
+			if v.inTopBar {
+				win.SetCursor(win.LoadCursor(win.IDC_ARROW))
+				return 1, true
+			}
 			win.SetCursor(v.cursorHandle())
 			return 1, true
 		}
 	case win.WM_MOUSEMOVE:
 		mx, my := win.GetXLParam(lp), win.GetYLParam(lp)
 		if bh := v.topBarHeight(); my < bh {
+			wasInBar := v.inTopBar
+			v.inTopBar = true
 			hov := v.inBtn(mx, my)
 			if hov != v.barHover {
 				v.barHover = hov
 				v.invalidateTopBar(hwnd)
-				if hov {
-					win.TrackMouseLeave(hwnd)
-				}
+			}
+			if !wasInBar || hov {
+				win.TrackMouseLeave(hwnd)
 			}
 			return 0, true
 		}
+		v.inTopBar = false
 		if v.barHover {
 			v.barHover = false
 			v.invalidateTopBar(hwnd)
@@ -1245,6 +1261,7 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 		v.mouseMove(lp)
 		return 0, true
 	case win.WM_MOUSELEAVE:
+		v.inTopBar = false
 		if v.barHover {
 			v.barHover = false
 			v.invalidateTopBar(hwnd)
@@ -1414,6 +1431,14 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 		if v.barSurf != nil {
 			v.barSurf.Close()
 			v.barSurf = nil
+		}
+		if v.barFont != 0 {
+			win.DeleteObject(v.barFont)
+			v.barFont = 0
+		}
+		if v.barFontBold != 0 {
+			win.DeleteObject(v.barFontBold)
+			v.barFontBold = 0
 		}
 		v.userClosing = true
 		if v.reconCancel != nil {

@@ -44,11 +44,10 @@
 <br />
 
 <!-- AUTO:WHATS_NEW -->
-## ✨ What's New in `v1.2.4` (2026-12-20)
+## ✨ What's New in `v1.2.5` (2026-12-21)
 
-- **Dedicated top-bar **Settings ▾** button (Windows + macOS)**: Added a non-focus-stealing native dropdown button on the right edge of every viewer window top bar with cascading menus for window size presets, quality modes, FPS caps, monitor switching, key mapping, and quick tools.
-- **Window geometry memory & size presets**: Automatically persists the launcher position and per-peer viewer bounds/maximized state (with atomic `config.json` writes and multi-monitor off-screen clamping). Includes presets for Remember Last, Fit Screen, 1:1 Native, `1280×720`, `1440×900`, `1600×900`, `1920×1080`, Maximize, and Fullscreen.
-- **Genuine quality & FPS enforcement**: Split H.264 profiles into 4 clearly distinct bitrate/QP tiers (Smooth `8M`, Balanced `22M`, Auto `38M`, Sharp `60M`, scaled by resolution and FPS), reopens the hardware encoder on every quality mode change, and enforces exact `30 / 60 / 120 FPS` pacing on both Windows and macOS.
+- **Hotfix for Windows blank-screen hang on connect**: Fixed a self-deadlock introduced in `v1.2.4` where `viewerWin.paint` called `paintTopBar` -> `barSummary()` -> `Info()` while holding `WithFrame`'s `fbMu` mutex, freezing the Windows viewer UI thread before the first frame rendered.
+- **Windows top-bar & High-DPI polish**: Use exact physical pixels (`scale=1.0`) for `1:1` presets under `PER_MONITOR_AWARE_V2`, show standard arrow cursor across the non-button top bar, skip redundant `config.json` writes when window bounds are unchanged, release top-bar GDI font handles on `WM_DESTROY`, and guard `AllMonitorWorkRects` with a `sync.Mutex`.
 
 <sub>Full history in [CHANGELOG.md](../CHANGELOG.md) · Release versions and file sizes auto-sync on every publish</sub>
 <!-- /AUTO:WHATS_NEW -->

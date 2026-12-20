@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="${VERSION:-1.2.4}"
+VERSION="${VERSION:-1.2.5}"
 
 if [ ! -f rsrc_windows_amd64.syso ] || [ ! -f assets/AppIcon.icns ] || [ ! -f assets/icon.png ] || [ scripts/gen_icon.py -nt rsrc_windows_amd64.syso ] || [ scripts/gen_icon.py -nt assets/AppIcon.icns ] || [ scripts/gen_icon.py -nt assets/icon.png ]; then
     python3 scripts/gen_icon.py

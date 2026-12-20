@@ -2,6 +2,18 @@
 
 WhiteDesk 的版本变更记录。每次发布新版时，`scripts/sync_readme.py` 会自动读取本文件顶部最新条目，同步更新中英文 README 的「最新更新 / What's New」卡片以及 GitHub Release 发布说明。
 
+## [v1.2.5] - 2026-12-21
+
+### 中文更新摘要
+- **紧急修复 Windows 控 Windows 连接空白画面与未响应**：修复 `v1.2.4` 中 `viewerWin.paint` 在持有 `WithFrame` 锁期间调用 `paintTopBar` -> `barSummary()` -> `Info()` 导致的同线程自死锁，首帧渲染前即彻底卡死的问题。
+- **Windows 顶栏与高分屏细节完善**：`1:1` 预设改按物理像素精确计算（适配 `PER_MONITOR_AWARE_V2` 高分屏）；补全顶栏普通区域箭头光标与 `设置 ▾` 按钮手型光标；避免未变更窗口几何信息时重复写入 `config.json`；关闭窗口时释放顶栏字体 GDI 句柄；`AllMonitorWorkRects` 增加互斥锁保护。
+
+### Highlights (EN)
+- **Hotfix for Windows blank-screen hang on connect**: Fixed a self-deadlock introduced in `v1.2.4` where `viewerWin.paint` called `paintTopBar` -> `barSummary()` -> `Info()` while holding `WithFrame`'s `fbMu` mutex, freezing the Windows viewer UI thread before the first frame rendered.
+- **Windows top-bar & High-DPI polish**: Use exact physical pixels (`scale=1.0`) for `1:1` presets under `PER_MONITOR_AWARE_V2`, show standard arrow cursor across the non-button top bar, skip redundant `config.json` writes when window bounds are unchanged, release top-bar GDI font handles on `WM_DESTROY`, and guard `AllMonitorWorkRects` with a `sync.Mutex`.
+
+---
+
 ## [v1.2.4] - 2026-12-20
 
 ### 中文更新摘要

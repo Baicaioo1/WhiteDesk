@@ -7,6 +7,7 @@ package win
 
 import (
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -609,7 +610,7 @@ func ClientToScreen(h uintptr, x, y int) (int, int) {
 }
 
 var (
-	enumWorkMu    uintptr
+	enumWorkMu    sync.Mutex
 	enumWorkRects []RECT
 	enumWorkCB    = syscall.NewCallback(func(hm, _, _, _ uintptr) uintptr {
 		var mi MONITORINFOEXW
@@ -623,12 +624,20 @@ var (
 
 // AllMonitorWorkRects returns the usable work area of every active display.
 func AllMonitorWorkRects() []RECT {
-	_ = enumWorkMu
+	enumWorkMu.Lock()
+	defer enumWorkMu.Unlock()
 	enumWorkRects = nil
 	pEnumDisplayMonitors.Call(0, 0, enumWorkCB, 0)
 	out := make([]RECT, len(enumWorkRects))
 	copy(out, enumWorkRects)
 	return out
+}
+
+// DeleteObject releases a GDI object handle (font, bitmap, brush).
+func DeleteObject(h uintptr) {
+	if h != 0 {
+		pDeleteObject.Call(h)
+	}
 }
 
 func AdjustWindowRect(r *RECT, style uintptr) {
