@@ -61,8 +61,8 @@
 | :--- | :--- | :--- | :---: | :--- |
 | **Windows 10/11 (x64)** | Setup Installer | [`WhiteDesk-Windows-x64-Setup.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Setup.exe) | `4.4 MB` | Start menu & desktop shortcuts, silent upgrade fallback |
 | **Windows 10/11 (x64)** | Portable Single `.exe` | [`WhiteDesk-Windows-x64-Portable.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Portable.exe) | `7.8 MB` | No install needed, supports in-place hot self-update |
-| **macOS 12.3+ (Universal)** | Disk Image | [`WhiteDesk-macOS-Universal.dmg`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.dmg) | `7.2 MB` | Drag `WhiteDesk.app` into `/Applications` |
-| **macOS 12.3+ (Universal)** | Zip Archive | [`WhiteDesk-macOS-Universal.zip`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.zip) | `6.4 MB` | Ready to run, default payload for in-app updates |
+| **macOS 12.3+ (Universal)** | Disk Image | [`WhiteDesk-macOS-Universal.dmg`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.dmg) | `7.4 MB` | Drag `WhiteDesk.app` into `/Applications` |
+| **macOS 12.3+ (Universal)** | Zip Archive | [`WhiteDesk-macOS-Universal.zip`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.zip) | `6.6 MB` | Ready to run, default payload for in-app updates |
 | **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/SHA256SUMS.txt) | — | Automatically verified by the in-app updater |
 <!-- /AUTO:DOWNLOADS -->
 
