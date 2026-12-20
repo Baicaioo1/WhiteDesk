@@ -329,25 +329,35 @@ func TestEndToEnd(t *testing.T) {
 
 type fakeH264Screen struct {
 	fakeScreen
+	onOpen func(fps, bitrate int)
+	onRate func(fps, bitrate int)
 }
 
 func (f *fakeH264Screen) OpenH264(m proto.Monitor, fps, bitrate int) (platform.H264Capturer, error) {
-	return &fakeH264Cap{w: m.W &^ 1, h: m.H &^ 1}, nil
+	if f.onOpen != nil {
+		f.onOpen(fps, bitrate)
+	}
+	return &fakeH264Cap{w: m.W &^ 1, h: m.H &^ 1, onRate: f.onRate}, nil
 }
 
 type fakeH264Cap struct {
-	w, h int
-	seq  byte
+	w, h   int
+	seq    byte
+	onRate func(fps, bitrate int)
 }
 
 func (c *fakeH264Cap) NextPacket(waitMs int, forceIDR bool) ([]byte, bool, float64, float64, error) {
 	c.seq++
 	return []byte{0, 0, 0, 1, c.seq}, forceIDR || c.seq == 1, 0.5, 0.8, nil
 }
-func (c *fakeH264Cap) SetRate(fps, bitrate int) {}
-func (c *fakeH264Cap) Method() string           { return "NVENC" }
-func (c *fakeH264Cap) Size() (int, int)         { return c.w, c.h }
-func (c *fakeH264Cap) Close()                   {}
+func (c *fakeH264Cap) SetRate(fps, bitrate int) {
+	if c.onRate != nil {
+		c.onRate(fps, bitrate)
+	}
+}
+func (c *fakeH264Cap) Method() string   { return "NVENC" }
+func (c *fakeH264Cap) Size() (int, int) { return c.w, c.h }
+func (c *fakeH264Cap) Close()           {}
 
 type fakeSink struct {
 	mu      sync.Mutex
@@ -840,4 +850,93 @@ func TestE2ELegacyV1Fallback(t *testing.T) {
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatal("legacy v1 upload content mismatch")
 	}
+}
+
+func TestCalcBitrateDistinctProfiles(t *testing.T) {
+	smooth := host.CalcBitrate(1920, 1080, 60, proto.ModeSmooth)
+	bal := host.CalcBitrate(1920, 1080, 60, proto.ModeBalanced)
+	auto := host.CalcBitrate(1920, 1080, 60, proto.ModeAuto)
+	sharp := host.CalcBitrate(1920, 1080, 60, proto.ModeSharp)
+	if !(smooth < bal && bal < auto && auto < sharp) {
+		t.Fatalf("expected strictly ascending bitrates, got smooth=%d bal=%d auto=%d sharp=%d", smooth, bal, auto, sharp)
+	}
+	f30 := host.CalcBitrate(1920, 1080, 30, proto.ModeBalanced)
+	f120 := host.CalcBitrate(1920, 1080, 120, proto.ModeBalanced)
+	if !(f30 < bal && bal < f120) {
+		t.Fatalf("expected fps scaling 30<60<120, got %d %d %d", f30, bal, f120)
+	}
+	uhd := host.CalcBitrate(3840, 2160, 60, proto.ModeSharp)
+	if uhd <= sharp {
+		t.Fatalf("expected 4K bitrate (%d) > 1080p (%d)", uhd, sharp)
+	}
+}
+
+func TestE2EVideoSettingsModeAndFPS(t *testing.T) {
+	var mu sync.Mutex
+	type call struct{ fps, br int }
+	var opens []call
+	var rates []call
+
+	scr := &fakeH264Screen{
+		fakeScreen: fakeScreen{w: 1920, h: 1080, pix: make([]byte, 1920*1080*4)},
+		onOpen: func(fps, br int) {
+			mu.Lock()
+			opens = append(opens, call{fps, br})
+			mu.Unlock()
+		},
+		onRate: func(fps, br int) {
+			mu.Lock()
+			rates = append(rates, call{fps, br})
+			mu.Unlock()
+		},
+	}
+	srv := &host.Server{
+		Password: "secret",
+		Name:     "rate-host",
+		InboxDir: t.TempDir(),
+		TempDir:  t.TempDir(),
+		Screen:   scr,
+		Input:    &fakeInput{},
+		Clip:     newFakeClip(),
+	}
+	ln := newMemListener()
+	if err := srv.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	sess, err := viewer.Connect(viewer.Options{
+		Addr:     ln.Addr().String(),
+		Password: "secret",
+		Video:    proto.VideoSettings{Monitor: 0, Mode: proto.ModeAuto, FPS: 60},
+		TempDir:  t.TempDir(),
+	}, viewer.Callbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	sess.SetH264Sink(&fakeSink{})
+
+	waitFor(t, "initial OpenH264", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(opens) >= 1
+	})
+	initLen := func() int { mu.Lock(); defer mu.Unlock(); return len(opens) }()
+
+	// Switching H.264 mode MUST reopen encoder with the new distinct bitrate.
+	sess.SetVideo(proto.VideoSettings{Monitor: 0, Mode: proto.ModeSmooth, FPS: 60})
+	waitFor(t, "reopen on mode change to Smooth", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(opens) > initLen && opens[len(opens)-1].br == host.CalcBitrate(1920, 1080, 60, proto.ModeSmooth)
+	})
+
+	// Changing FPS alone MUST invoke SetRate with exact new FPS and updated bitrate.
+	sess.SetVideo(proto.VideoSettings{Monitor: 0, Mode: proto.ModeSmooth, FPS: 30})
+	waitFor(t, "SetRate on FPS change to 30", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(rates) >= 1 && rates[len(rates)-1].fps == 30 && rates[len(rates)-1].br == host.CalcBitrate(1920, 1080, 30, proto.ModeSmooth)
+	})
 }

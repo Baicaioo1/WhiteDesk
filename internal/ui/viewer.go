@@ -48,8 +48,23 @@ const (
 	menuInbox   = 0x410
 	menuSendCAD = 0x420
 	menuMacCmd  = 0x430
+	menuMaxWin  = 0x440
+	menuPreset0 = 0x500 // + i*0x10
 	maxMonitors = 8
 )
+
+var winPresetDefs = []struct {
+	key   string
+	label string
+}{
+	{config.PresetRemember, "记忆上次窗口"},
+	{config.PresetFit, "自适应屏幕（92%）"},
+	{config.PresetNative, "原始像素 1:1"},
+	{config.Preset720p, "1280 × 720 (HD)"},
+	{config.Preset900p, "1440 × 900"},
+	{config.Preset1600, "1600 × 900"},
+	{config.Preset1080p, "1920 × 1080 (FHD)"},
+}
 
 var (
 	viewers            = map[uintptr]*viewerWin{}
@@ -123,17 +138,26 @@ type viewerWin struct {
 	frames   atomic.Int64
 	fps      int64
 
-	held       map[uint16]keyInfo
-	swallow    map[uint16]bool
-	buttons    [5]bool
-	lastX      int
-	lastY      int
-	full       bool
-	savedWP    win.WINDOWPLACEMENT
-	savedStyle uintptr
-	sized      bool
-	monCount   int
-	dot        uintptr
+	held           map[uint16]keyInfo
+	swallow        map[uint16]bool
+	buttons        [5]bool
+	lastX          int
+	lastY          int
+	full           bool
+	savedWP        win.WINDOWPLACEMENT
+	savedStyle     uintptr
+	sized          bool
+	monCount       int
+	dot            uintptr
+	dpi            int
+	barSurf        *win.MemSurface
+	barHover       bool
+	btnRect        win.RECT
+	barFont        uintptr
+	barFontBold    uintptr
+	suppressBounds bool
+	lastNormalW    int
+	lastNormalH    int
 
 	cursorID    atomic.Uint32
 	lastFrame   atomic.Int64
@@ -234,6 +258,9 @@ func (v *viewerWin) open(sess *viewer.Session) {
 	style := uintptr(win.WS_OVERLAPPEDWINDOW | win.WS_CLIPCHILDREN)
 	hwnd := create(v, win.WS_EX_ACCEPTFILES, classViewer, v.title(), style, -0x80000000, -0x80000000, 1280, 760)
 	v.hwnd.Store(hwnd)
+	v.dpi = win.DpiForWindow(hwnd)
+	v.barFont = win.CreateUIFont("Microsoft YaHei UI", 9, false, v.dpi)
+	v.barFontBold = win.CreateUIFont("Microsoft YaHei UI", 9, true, v.dpi)
 	win.ApplyAppIcon(hwnd)
 	win.StyleModernWindow(hwnd)
 	viewers[hwnd] = v
@@ -247,16 +274,20 @@ func (v *viewerWin) open(sess *viewer.Session) {
 	v.buildMenu()
 	if d3d, err := win.NewH264View(hwnd); err == nil {
 		v.d3d = d3d
+		v.syncH264Bounds(hwnd)
 		sess.SetH264Sink(d3d)
 	} else {
 		log.Printf("NewH264View failed: %v", err)
 	}
 	win.SetTimer(hwnd, timerFPS, 1000)
 	win.SetTimer(hwnd, timerQuality, 120)
-	if sess.Info().W > 0 {
-		v.fitWindow()
-	}
+	v.applyWindowStartup()
 	win.ShowWindow(hwnd, win.SW_SHOWNORMAL)
+	if !v.full && config.NormalizeViewerPreset(v.cfg.ViewerPreset) == config.PresetRemember {
+		if saved, ok := v.cfg.LookupViewerWindow(v.hostDevID, v.addr, v.hostName); ok && saved.Maximized {
+			win.ShowWindow(hwnd, win.SW_MAXIMIZE)
+		}
+	}
 	win.SetForegroundWindow(hwnd)
 	v.post(wmVScreen)
 }
@@ -335,6 +366,189 @@ func layout(cw, ch, w, h int) (dx, dy, dw, dh int) {
 	return (cw - dw) / 2, (ch - dh) / 2, dw, dh
 }
 
+func (v *viewerWin) topBarHeight() int {
+	if v.full {
+		return 0
+	}
+	d := v.dpi
+	if d <= 0 {
+		d = 96
+	}
+	return max(32, 34*d/96)
+}
+
+func (v *viewerWin) syncH264Bounds(hwnd uintptr) {
+	if v.d3d == nil || hwnd == 0 {
+		return
+	}
+	cr := win.ClientRect(hwnd)
+	bh := v.topBarHeight()
+	v.d3d.SetBounds(0, bh, max(1, int(cr.Right)), max(1, int(cr.Bottom)-bh))
+}
+
+func (v *viewerWin) invalidateTopBar(hwnd uintptr) {
+	bh := v.topBarHeight()
+	if bh <= 0 || hwnd == 0 {
+		return
+	}
+	cr := win.ClientRect(hwnd)
+	rc := win.RECT{Left: 0, Top: 0, Right: cr.Right, Bottom: int32(bh)}
+	win.InvalidateRect(hwnd, &rc)
+}
+
+func (v *viewerWin) barSummary() string {
+	var parts []string
+	if v.sess != nil {
+		info := v.sess.Info()
+		if info.W > 0 {
+			parts = append(parts, fmt.Sprintf("%d×%d · %d fps", info.W, info.H, v.fps))
+		}
+	}
+	v.mu.Lock()
+	st, at := v.status, v.statusAt
+	hs, dec := v.hostStats, v.decodeMs
+	v.mu.Unlock()
+	if hs.Method != "" {
+		parts = append(parts, fmt.Sprintf("%s  %.1f Mbps  解码%.1fms", hs.Method, float64(hs.Kbps)/1000, dec))
+	}
+	if st != "" {
+		inProg := strings.HasPrefix(st, "↑") || strings.HasPrefix(st, "↓") || strings.HasPrefix(st, "⟳") || strings.HasPrefix(st, "⏳")
+		isErr := strings.HasPrefix(st, "✕")
+		if v.reconnecting || time.Since(at) < 12*time.Second || (isErr && time.Since(at) < 25*time.Second) || (inProg && time.Since(at) < 60*time.Second) {
+			parts = append(parts, st)
+		}
+	}
+	if len(parts) == 0 {
+		return AppName + " — 正在连接画面…"
+	}
+	return strings.Join(parts, "  |  ")
+}
+
+func (v *viewerWin) paintTopBar(hdc uintptr, cw int) {
+	bh := v.topBarHeight()
+	if bh <= 0 || cw <= 0 {
+		return
+	}
+	if v.barSurf == nil || v.barSurf.W != cw || v.barSurf.H != bh {
+		if v.barSurf != nil {
+			v.barSurf.Close()
+		}
+		v.barSurf = win.NewMemSurface(cw, bh)
+		if v.barSurf == nil {
+			return
+		}
+	}
+	c := Canvas{Pix: v.barSurf.Pix, W: cw, H: bh}
+	c.Clear(Hex(0xF5F5F7))
+	c.HLine(0, cw, bh-1, Hex(0xD8DCE3))
+
+	d := max(96, v.dpi)
+	btnW := max(72, 78*d/96)
+	btnH := max(22, 24*d/96)
+	bx := cw - btnW - max(8, 10*d/96)
+	by := (bh - btnH) / 2
+	v.btnRect = win.RECT{Left: int32(bx), Top: int32(by), Right: int32(bx + btnW), Bottom: int32(by + btnH)}
+
+	if v.barHover {
+		c.FillRoundRect(float64(bx), float64(by), float64(btnW), float64(btnH), 6, Hex(0xE8F2FF))
+		c.StrokeRoundRect(float64(bx), float64(by), float64(btnW), float64(btnH), 6, 1.0, Hex(0x007AFF))
+	} else {
+		c.FillRoundRect(float64(bx), float64(by), float64(btnW), float64(btnH), 6, Hex(0xFFFFFF))
+		c.StrokeRoundRect(float64(bx), float64(by), float64(btnW), float64(btnH), 6, 1.0, Hex(0xCFD5DE))
+	}
+
+	leftW := max(0, bx-22)
+	if leftW > 0 {
+		v.barSurf.DrawText(v.barSummary(), v.barFont, 88, 94, 106, 12, 0, leftW, bh-1, win.DT_LEFT|win.DT_VCENTER|win.DT_SINGLELINE|win.DT_END_ELLIPSIS)
+	}
+	var tr, tg, tb uint8 = 29, 29, 31
+	if v.barHover {
+		tr, tg, tb = 0, 122, 255
+	}
+	v.barSurf.DrawText("设置 ▾", v.barFontBold, tr, tg, tb, bx, by, btnW, btnH, win.DT_CENTER|win.DT_VCENTER|win.DT_SINGLELINE)
+	v.barSurf.BlitTo(hdc)
+}
+
+func (v *viewerWin) inBtn(x, y int) bool {
+	return v.topBarHeight() > 0 && x >= int(v.btnRect.Left) && x < int(v.btnRect.Right) && y >= int(v.btnRect.Top) && y < int(v.btnRect.Bottom)
+}
+
+func (v *viewerWin) showSettingsPopup(hwnd uintptr) {
+	vs := v.sess.Settings()
+	curPreset := config.NormalizeViewerPreset(v.cfg.ViewerPreset)
+	var presetItems []win.PopupMenuItem
+	for i, p := range winPresetDefs {
+		presetItems = append(presetItems, win.PopupMenuItem{
+			ID:      uintptr(menuPreset0 + i*0x10),
+			Text:    p.label,
+			Checked: curPreset == p.key,
+		})
+	}
+	presetItems = append(presetItems,
+		win.PopupMenuItem{Separator: true},
+		win.PopupMenuItem{ID: menuMaxWin, Text: map[bool]string{true: "还原窗口大小", false: "最大化窗口"}[win.IsZoomed(hwnd)]},
+		win.PopupMenuItem{ID: menuFull, Text: map[bool]string{true: "退出全屏", false: "进入全屏 (Ctrl+Alt+Enter)"}[v.full]},
+	)
+
+	modeLabels := []string{
+		"自动（推荐 · 动态 38M）",
+		"流畅（省流 · 8M）",
+		"均衡（办公 · 22M）",
+		"超清（原画 · 60M）",
+		"像素无损（真无损分块）",
+	}
+	var modeItems []win.PopupMenuItem
+	for i, lbl := range modeLabels {
+		modeItems = append(modeItems, win.PopupMenuItem{
+			ID:      uintptr(menuMode + i*0x10),
+			Text:    lbl,
+			Checked: vs.Mode == i,
+		})
+	}
+
+	fpsItems := []win.PopupMenuItem{
+		{ID: menuFPS30, Text: "30 FPS", Checked: vs.FPS <= 30},
+		{ID: menuFPS60, Text: "60 FPS", Checked: vs.FPS > 30 && vs.FPS <= 60},
+		{ID: menuFPS120, Text: "120 FPS（高刷流畅）", Checked: vs.FPS > 60},
+	}
+
+	var monItems []win.PopupMenuItem
+	info := v.sess.Info()
+	n := min(len(info.Monitors), maxMonitors)
+	if n == 0 {
+		monItems = append(monItems, win.PopupMenuItem{Text: "默认显示器", Disabled: true})
+	} else {
+		for i := 0; i < n; i++ {
+			mon := info.Monitors[i]
+			s := fmt.Sprintf("显示器 %d（%d×%d）", i+1, mon.W, mon.H)
+			if mon.Primary {
+				s += " 主屏"
+			}
+			monItems = append(monItems, win.PopupMenuItem{
+				ID:      uintptr(menuMonitor + i*0x10),
+				Text:    s,
+				Checked: vs.Monitor == i,
+			})
+		}
+	}
+
+	items := []win.PopupMenuItem{
+		{Text: "窗口大小预设", SubItems: presetItems},
+		{Text: "画质模式", SubItems: modeItems},
+		{Text: "帧率上限", SubItems: fpsItems},
+		{Text: "切换远程显示器", SubItems: monItems},
+		{Separator: true},
+		{ID: menuMacCmd, Text: "控 Mac 键位：Ctrl 映射为 ⌘ Command", Checked: v.cfg.WinCtrlMode == 0},
+		{ID: menuSendCAD, Text: "释放卡住的修饰键 (Ctrl/Alt/Win)"},
+		{ID: menuInbox, Text: "打开本机接收文件夹"},
+	}
+
+	sx, sy := win.ClientToScreen(hwnd, int(v.btnRect.Right), int(v.btnRect.Bottom)+4)
+	if cmd := win.ShowPopupMenuAt(hwnd, sx, sy, true, items); cmd != 0 {
+		v.sysCommand(int(cmd))
+	}
+}
+
 func (v *viewerWin) invalidate(dirty []image.Rectangle) {
 	hwnd := v.hwnd.Load()
 	if hwnd == 0 {
@@ -342,9 +556,13 @@ func (v *viewerWin) invalidate(dirty []image.Rectangle) {
 	}
 	info := v.sess.Info()
 	cr := win.ClientRect(hwnd)
-	dx, dy, dw, dh := layout(int(cr.Right), int(cr.Bottom), info.W, info.H)
+	bh := v.topBarHeight()
+	vh := max(0, int(cr.Bottom)-bh)
+	dx, dy, dw, dh := layout(int(cr.Right), vh, info.W, info.H)
+	dy += bh
 	if info.W == 0 || len(dirty) > 64 {
-		win.InvalidateRect(hwnd, nil)
+		rc := win.RECT{Left: 0, Top: int32(bh), Right: cr.Right, Bottom: cr.Bottom}
+		win.InvalidateRect(hwnd, &rc)
 		return
 	}
 	for _, r := range dirty {
@@ -354,22 +572,29 @@ func (v *viewerWin) invalidate(dirty []image.Rectangle) {
 			Right:  int32(dx + (r.Max.X*dw+info.W-1)/info.W + 2),
 			Bottom: int32(dy + (r.Max.Y*dh+info.H-1)/info.H + 2),
 		}
+		if rc.Top < int32(bh) {
+			rc.Top = int32(bh)
+		}
 		win.InvalidateRect(hwnd, &rc)
 	}
 }
 
 func (v *viewerWin) toRemote(x, y int) (int, int, bool) {
+	bh := v.topBarHeight()
+	if y < bh {
+		return 0, 0, false
+	}
 	info := v.sess.Info()
 	if info.W == 0 {
 		return 0, 0, false
 	}
 	cr := win.ClientRect(v.hwnd.Load())
-	dx, dy, dw, dh := layout(int(cr.Right), int(cr.Bottom), info.W, info.H)
+	dx, dy, dw, dh := layout(int(cr.Right), max(0, int(cr.Bottom)-bh), info.W, info.H)
 	if dw <= 0 || dh <= 0 {
 		return 0, 0, false
 	}
 	rx := (x - dx) * info.W / dw
-	ry := (y - dy) * info.H / dh
+	ry := (y - bh - dy) * info.H / dh
 	rx = max(0, min(info.W-1, rx))
 	ry = max(0, min(info.H-1, ry))
 	return rx, ry, true
@@ -556,14 +781,18 @@ func (v *viewerWin) buildMenu() {
 	win.AppendMenu(m, win.MF_STRING, menuFull, "全屏 / 退出全屏\tCtrl+Alt+Enter")
 	win.AppendMenu(m, win.MF_SEPARATOR, 0, "")
 	modes := []string{
-		"画质：自动（GPU H.264 极速无残影 42M）",
-		"画质：流畅（GPU H.264 省流 14M）",
-		"画质：均衡（GPU H.264 标准 42M）",
-		"画质：超清（GPU H.264 原画高码率 75M）",
-		"画质：像素无损（CPU 静态修图模式）",
+		"画质：自动（推荐 · 动态 38M）",
+		"画质：流畅（省流 · 8M）",
+		"画质：均衡（办公 · 22M）",
+		"画质：超清（原画 · 60M）",
+		"画质：像素无损（真无损分块）",
 	}
 	for i, s := range modes {
 		win.AppendMenu(m, win.MF_STRING, uintptr(menuMode+i*0x10), s)
+	}
+	win.AppendMenu(m, win.MF_SEPARATOR, 0, "")
+	for i, p := range winPresetDefs {
+		win.AppendMenu(m, win.MF_STRING, uintptr(menuPreset0+i*0x10), "窗口："+p.label)
 	}
 	win.AppendMenu(m, win.MF_SEPARATOR, 0, "")
 	win.AppendMenu(m, win.MF_STRING, menuFPS30, "帧率：30 fps")
@@ -612,6 +841,10 @@ func (v *viewerWin) updateMenuChecks() {
 	for i := 0; i < v.monCount; i++ {
 		win.CheckMenuItem(m, uintptr(menuMonitor+i*0x10), vs.Monitor == i)
 	}
+	curPreset := config.NormalizeViewerPreset(v.cfg.ViewerPreset)
+	for i, p := range winPresetDefs {
+		win.CheckMenuItem(m, uintptr(menuPreset0+i*0x10), curPreset == p.key)
+	}
 	win.CheckMenuItem(m, menuFull, v.full)
 	win.CheckMenuItem(m, menuMacCmd, v.cfg.WinCtrlMode == 0)
 }
@@ -621,11 +854,29 @@ func (v *viewerWin) sysCommand(id int) bool {
 	switch {
 	case id >= menuMonitor && id < menuMonitor+maxMonitors*0x10:
 		vs.Monitor = (id - menuMonitor) / 0x10
-		v.sized = false
+		p := config.NormalizeViewerPreset(v.cfg.ViewerPreset)
+		if p == config.PresetFit || p == config.PresetNative {
+			v.sized = false
+		}
 	case id >= menuMode && id < menuMode+5*0x10:
 		vs.Mode = (id - menuMode) / 0x10
 		v.cfg.Mode = vs.Mode
-		v.cfg.Save()
+		_ = v.cfg.Save()
+	case id >= menuPreset0 && id < menuPreset0+len(winPresetDefs)*0x10:
+		idx := (id - menuPreset0) / 0x10
+		v.applySizePreset(winPresetDefs[idx].key)
+		return true
+	case id == menuMaxWin:
+		hwnd := v.hwnd.Load()
+		if !v.full && hwnd != 0 {
+			if win.IsZoomed(hwnd) {
+				win.ShowWindow(hwnd, win.SW_RESTORE)
+			} else {
+				win.ShowWindow(hwnd, win.SW_MAXIMIZE)
+			}
+			v.saveWindowBounds(false)
+		}
+		return true
 	case id == menuFPS30 || id == menuFPS60 || id == menuFPS120:
 		switch id {
 		case menuFPS30:
@@ -681,31 +932,165 @@ func (v *viewerWin) toggleFull() {
 		v.full = false
 	}
 	v.updateMenuChecks()
+	v.syncH264Bounds(hwnd)
 	win.InvalidateRect(hwnd, nil)
 }
 
-// fitWindow sizes the window to the remote resolution, limited to 92% of
-// the local work area.
+func (v *viewerWin) allScreens() []config.ScreenRect {
+	var out []config.ScreenRect
+	for _, rc := range win.AllMonitorWorkRects() {
+		out = append(out, config.ScreenRect{X: int(rc.Left), Y: int(rc.Top), W: int(rc.Right - rc.Left), H: int(rc.Bottom - rc.Top)})
+	}
+	return out
+}
+
+func (v *viewerWin) frameOverhead() (fw, fh int) {
+	style := uintptr(win.WS_OVERLAPPEDWINDOW | win.WS_CLIPCHILDREN)
+	frame := win.RECT{Right: 100, Bottom: 100}
+	win.AdjustWindowRect(&frame, style)
+	return int(frame.Right-frame.Left) - 100, int(frame.Bottom-frame.Top) - 100
+}
+
+func (v *viewerWin) applyWindowStartup() {
+	hwnd := v.hwnd.Load()
+	if hwnd == 0 {
+		return
+	}
+	preset := config.NormalizeViewerPreset(v.cfg.ViewerPreset)
+	saved, hasBounds := v.cfg.LookupViewerWindow(v.hostDevID, v.addr, v.hostName)
+	v.suppressBounds = true
+	defer func() { v.suppressBounds = false }()
+
+	if preset == config.PresetRemember && hasBounds {
+		cb := config.ClampWindowBounds(saved, v.allScreens(), 400, 280)
+		win.MoveWindow(hwnd, cb.X, cb.Y, cb.W, cb.H)
+		v.lastNormalW, v.lastNormalH = cb.W, cb.H
+		v.sized = true
+		v.syncH264Bounds(hwnd)
+		return
+	}
+	if preset == config.Preset720p || preset == config.Preset900p || preset == config.Preset1600 || preset == config.Preset1080p {
+		v.resizeToPreset(hwnd, preset, hasBounds, saved)
+		v.sized = true
+		return
+	}
+	if v.sess.Info().W > 0 {
+		v.fitWindow()
+	}
+}
+
+func (v *viewerWin) resizeToPreset(hwnd uintptr, preset string, keepOrigin bool, saved config.WindowBounds) {
+	info := v.sess.Info()
+	fw, fh := v.frameOverhead()
+	bh := v.topBarHeight()
+	_, work := win.MonitorRectForWindow(hwnd)
+	ww, wh := int(work.Right-work.Left), int(work.Bottom-work.Top)
+
+	cw, ch, ok := config.PresetVideoSize(preset, info.W, info.H, float64(max(96, v.dpi))/96.0)
+	if !ok {
+		v.fitWindow()
+		return
+	}
+	maxCW := max(400, ww*96/100-fw)
+	maxCH := max(280, wh*94/100-fh-bh)
+	if cw > maxCW || ch > maxCH {
+		_, _, cw, ch = layout(maxCW, maxCH, cw, ch)
+	}
+	w, h := cw+fw, ch+fh+bh
+	x := int(work.Left) + (ww-w)/2
+	y := int(work.Top) + (wh-h)/2
+	if keepOrigin && saved.Valid {
+		cb := config.ClampWindowBounds(config.WindowBounds{X: saved.X, Y: saved.Y, W: w, H: h, Valid: true}, v.allScreens(), 400, 280)
+		x, y, w, h = cb.X, cb.Y, cb.W, cb.H
+	}
+	win.MoveWindow(hwnd, x, y, w, h)
+	v.lastNormalW, v.lastNormalH = w, h
+	v.syncH264Bounds(hwnd)
+	win.InvalidateRect(hwnd, nil)
+}
+
+func (v *viewerWin) applySizePreset(preset string) {
+	p := config.NormalizeViewerPreset(preset)
+	v.cfg.ViewerPreset = p
+	_ = v.cfg.Save()
+	hwnd := v.hwnd.Load()
+	if hwnd == 0 {
+		return
+	}
+	v.sized = true
+	v.updateMenuChecks()
+	if p == config.PresetRemember || v.full {
+		return
+	}
+	v.suppressBounds = true
+	if win.IsZoomed(hwnd) {
+		win.ShowWindow(hwnd, win.SW_RESTORE)
+	}
+	wp := win.GetWindowPlacement(hwnd)
+	saved := config.WindowBounds{X: int(wp.RcNormalPosition.Left), Y: int(wp.RcNormalPosition.Top), Valid: true}
+	v.resizeToPreset(hwnd, p, true, saved)
+	v.suppressBounds = false
+	v.saveWindowBounds(false)
+}
+
+func (v *viewerWin) saveWindowBounds(checkResize bool) {
+	hwnd := v.hwnd.Load()
+	if hwnd == 0 || v.suppressBounds || v.full || win.IsIconic(hwnd) {
+		return
+	}
+	wp := win.GetWindowPlacement(hwnd)
+	rc := wp.RcNormalPosition
+	w, h := int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
+	if w < 400 || h < 280 {
+		return
+	}
+	resized := checkResize && v.lastNormalW > 0 && (w != v.lastNormalW || h != v.lastNormalH)
+	v.lastNormalW, v.lastNormalH = w, h
+	b := config.WindowBounds{
+		X:         int(rc.Left),
+		Y:         int(rc.Top),
+		W:         w,
+		H:         h,
+		Maximized: win.IsZoomed(hwnd),
+		Valid:     true,
+	}
+	v.cfg.SaveViewerWindow(v.hostDevID, v.addr, v.hostName, b)
+	if resized && config.NormalizeViewerPreset(v.cfg.ViewerPreset) != config.PresetRemember {
+		v.cfg.ViewerPreset = config.PresetRemember
+		v.updateMenuChecks()
+	}
+	_ = v.cfg.Save()
+}
+
+// fitWindow sizes the window to the remote resolution (or 1:1 preset), limited
+// to 92% of the local work area.
 func (v *viewerWin) fitWindow() {
 	hwnd := v.hwnd.Load()
 	info := v.sess.Info()
 	if info.W == 0 || v.full || win.IsIconic(hwnd) {
 		return
 	}
+	v.suppressBounds = true
+	defer func() { v.suppressBounds = false }()
+	if config.NormalizeViewerPreset(v.cfg.ViewerPreset) == config.PresetNative {
+		v.resizeToPreset(hwnd, config.PresetNative, false, config.WindowBounds{})
+		v.sized = true
+		return
+	}
 	_, work := win.MonitorRectForWindow(hwnd)
 	ww, wh := int(work.Right-work.Left), int(work.Bottom-work.Top)
-	style := uintptr(win.WS_OVERLAPPEDWINDOW)
-	frame := win.RECT{Right: 100, Bottom: 100}
-	win.AdjustWindowRect(&frame, style)
-	fw, fh := int(frame.Right-frame.Left)-100, int(frame.Bottom-frame.Top)-100
-	maxW, maxH := ww*92/100-fw, wh*92/100-fh
+	fw, fh := v.frameOverhead()
+	bh := v.topBarHeight()
+	maxW, maxH := ww*92/100-fw, wh*92/100-fh-bh
 	cw, ch := info.W, info.H
 	if cw > maxW || ch > maxH {
 		_, _, cw, ch = layout(maxW, maxH, info.W, info.H)
 	}
-	w, h := cw+fw, ch+fh
+	w, h := cw+fw, ch+fh+bh
 	win.MoveWindow(hwnd, int(work.Left)+(ww-w)/2, int(work.Top)+(wh-h)/2, w, h)
+	v.lastNormalW, v.lastNormalH = w, h
 	v.sized = true
+	v.syncH264Bounds(hwnd)
 }
 
 var bmiPool = sync.Pool{New: func() any { return new(win.BITMAPINFO) }}
@@ -723,10 +1108,16 @@ func (v *viewerWin) paint(hwnd uintptr) {
 	cw, ch := int(cr.Right), int(cr.Bottom)
 	black := win.GetStockObject(win.BLACK_BRUSH)
 	v.sess.WithFrame(func(fb []byte, w, h int) {
-		dx, dy, dw, dh := layout(cw, ch, w, h)
+		bh := v.topBarHeight()
+		if bh > 0 {
+			v.paintTopBar(hdc, cw)
+		}
+		vh := max(0, ch-bh)
+		dx, dy, dw, dh := layout(cw, vh, w, h)
+		dy += bh
 		// letterbox bars
 		bars := []win.RECT{
-			{Left: 0, Top: 0, Right: int32(cw), Bottom: int32(dy)},
+			{Left: 0, Top: int32(bh), Right: int32(cw), Bottom: int32(dy)},
 			{Left: 0, Top: int32(dy + dh), Right: int32(cw), Bottom: int32(ch)},
 			{Left: 0, Top: int32(dy), Right: int32(dx), Bottom: int32(dy + dh)},
 			{Left: int32(dx + dw), Top: int32(dy), Right: int32(cw), Bottom: int32(dy + dh)},
@@ -737,7 +1128,7 @@ func (v *viewerWin) paint(hwnd uintptr) {
 			}
 		}
 		if len(fb) < w*h*4 || w == 0 || dw <= 0 || dh <= 0 {
-			full := win.RECT{Right: int32(cw), Bottom: int32(ch)}
+			full := win.RECT{Left: 0, Top: int32(bh), Right: int32(cw), Bottom: int32(ch)}
 			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&full)), black)
 			return
 		}
@@ -801,7 +1192,9 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 	case win.WM_PAINT:
 		if v.usingH264.Load() && v.d3d != nil && v.d3d.HasFrame() {
 			var ps win.PAINTSTRUCT
-			procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			cr := win.ClientRect(hwnd)
+			v.paintTopBar(hdc, int(cr.Right))
 			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 			return 0, true
 		}
@@ -809,31 +1202,86 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 		return 0, true
 	case win.WM_SIZE:
 		if v.d3d != nil {
-			cr := win.ClientRect(hwnd)
-			v.d3d.Resize(int(cr.Right), int(cr.Bottom))
+			v.syncH264Bounds(hwnd)
+		}
+		if w == win.SIZE_MAXIMIZED || w == win.SIZE_RESTORED {
+			v.saveWindowBounds(false)
 		}
 		if !v.usingH264.Load() {
 			win.InvalidateRect(hwnd, nil)
+		} else {
+			v.invalidateTopBar(hwnd)
 		}
+		return 0, true
+	case win.WM_EXITSIZEMOVE:
+		v.saveWindowBounds(true)
 		return 0, true
 	case win.WM_SETCURSOR:
 		if win.LoWord(lp) == win.HTCLIENT {
+			if v.barHover {
+				win.SetCursor(win.LoadCursor(win.IDC_HAND))
+				return 1, true
+			}
 			win.SetCursor(v.cursorHandle())
 			return 1, true
 		}
 	case win.WM_MOUSEMOVE:
+		mx, my := win.GetXLParam(lp), win.GetYLParam(lp)
+		if bh := v.topBarHeight(); my < bh {
+			hov := v.inBtn(mx, my)
+			if hov != v.barHover {
+				v.barHover = hov
+				v.invalidateTopBar(hwnd)
+				if hov {
+					win.TrackMouseLeave(hwnd)
+				}
+			}
+			return 0, true
+		}
+		if v.barHover {
+			v.barHover = false
+			v.invalidateTopBar(hwnd)
+		}
 		v.mouseMove(lp)
 		return 0, true
-	case win.WM_LBUTTONDOWN, win.WM_LBUTTONUP:
-		v.button(proto.BtnLeft, msg == win.WM_LBUTTONDOWN, lp)
+	case win.WM_MOUSELEAVE:
+		if v.barHover {
+			v.barHover = false
+			v.invalidateTopBar(hwnd)
+		}
+		return 0, true
+	case win.WM_LBUTTONDOWN:
+		mx, my := win.GetXLParam(lp), win.GetYLParam(lp)
+		if my < v.topBarHeight() {
+			if v.inBtn(mx, my) {
+				v.showSettingsPopup(hwnd)
+			}
+			return 0, true
+		}
+		v.button(proto.BtnLeft, true, lp)
+		return 0, true
+	case win.WM_LBUTTONUP:
+		if win.GetYLParam(lp) < v.topBarHeight() {
+			return 0, true
+		}
+		v.button(proto.BtnLeft, false, lp)
 		return 0, true
 	case win.WM_RBUTTONDOWN, win.WM_RBUTTONUP:
+		if win.GetYLParam(lp) < v.topBarHeight() {
+			return 0, true
+		}
 		v.button(proto.BtnRight, msg == win.WM_RBUTTONDOWN, lp)
 		return 0, true
 	case win.WM_MBUTTONDOWN, win.WM_MBUTTONUP:
+		if win.GetYLParam(lp) < v.topBarHeight() {
+			return 0, true
+		}
 		v.button(proto.BtnMiddle, msg == win.WM_MBUTTONDOWN, lp)
 		return 0, true
 	case win.WM_XBUTTONDOWN, win.WM_XBUTTONUP:
+		if win.GetYLParam(lp) < v.topBarHeight() {
+			return 0, true
+		}
 		v.button(mouseBtnFromX(w), msg == win.WM_XBUTTONDOWN, lp)
 		return 1, true
 	case win.WM_MOUSEWHEEL:
@@ -894,6 +1342,7 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 		}
 		v.paintDur, v.paintN = 0, 0
 		win.SetWindowText(hwnd, v.title())
+		v.invalidateTopBar(hwnd)
 		return 0, true
 	case wmVCursor:
 		if v.mouseInClient(hwnd) {
@@ -906,10 +1355,12 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 			v.fitWindow()
 		}
 		win.SetWindowText(hwnd, v.title())
+		v.invalidateTopBar(hwnd)
 		win.InvalidateRect(hwnd, nil)
 		return 0, true
 	case wmVStatus:
 		win.SetWindowText(hwnd, v.title())
+		v.invalidateTopBar(hwnd)
 		return 0, true
 	case wmVFull:
 		v.toggleFull()
@@ -945,6 +1396,7 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 		v.finishAutoReconnect(hwnd)
 		return 0, true
 	case win.WM_CLOSE:
+		v.saveWindowBounds(false)
 		v.userClosing = true
 		if v.reconCancel != nil {
 			v.reconCancel()
@@ -958,6 +1410,11 @@ func (v *viewerWin) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, b
 		win.DestroyWindow(hwnd)
 		return 0, true
 	case win.WM_DESTROY:
+		v.saveWindowBounds(false)
+		if v.barSurf != nil {
+			v.barSurf.Close()
+			v.barSurf = nil
+		}
 		v.userClosing = true
 		if v.reconCancel != nil {
 			v.reconCancel()

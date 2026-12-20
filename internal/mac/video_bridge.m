@@ -218,6 +218,7 @@ static SCDisplay *wd_find_sc_display(uint32_t display_id, char *err_buf, size_t 
     int              _settleLeft;
     int              _dirtyRun;
     double           _lastKeyMs;
+    double           _lastFrameOutMs;
     BOOL             _stopped;
 
     VTCompressionSessionRef _vt;
@@ -235,6 +236,7 @@ static SCDisplay *wd_find_sc_display(uint32_t display_id, char *err_buf, size_t 
     BOOL             _encDone;
 }
 @property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) SCStreamConfiguration *streamConfig;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
 @end
 
@@ -350,7 +352,27 @@ static CFDataRef wd_srgb_icc_plist(void) {
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_AverageBitRate, avgNum);
     CFRelease(avgNum);
 
-    int byteLimit = (int)((int64_t)br * 3 / 8);
+    double bpp = (double)br / (double)((int64_t)MAX(1, _w) * (int64_t)MAX(1, _h));
+    float qual = 0.86f;
+    int maxQP = 22;
+    int byteLimit = (int)((int64_t)br * 11 / 40);
+    if (bpp >= 24.0) {
+        qual = 0.96f;
+        maxQP = 16;
+        byteLimit = (int)((int64_t)br * 5 / 16);
+    } else if (bpp >= 14.0) {
+        qual = 0.86f;
+        maxQP = 22;
+        byteLimit = (int)((int64_t)br * 11 / 40);
+    } else if (bpp >= 7.0) {
+        qual = 0.76f;
+        maxQP = 26;
+        byteLimit = (int)((int64_t)br * 9 / 40);
+    } else {
+        qual = 0.55f;
+        maxQP = 32;
+        byteLimit = (int)((int64_t)br * 7 / 40);
+    }
     int secWindow = 1;
     CFNumberRef nBytes = CFNumberCreate(NULL, kCFNumberIntType, &byteLimit);
     CFNumberRef nSec = CFNumberCreate(NULL, kCFNumberIntType, &secWindow);
@@ -361,12 +383,10 @@ static CFDataRef wd_srgb_icc_plist(void) {
     CFRelease(nBytes);
     CFRelease(nSec);
 
-    float qual = 0.85f;
     CFNumberRef qualNum = CFNumberCreate(NULL, kCFNumberFloatType, &qual);
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_Quality, qualNum);
     CFRelease(qualNum);
 
-    int maxQP = (br >= 45000000) ? 22 : ((br >= 25000000) ? 24 : 28);
     CFNumberRef qpNum = CFNumberCreate(NULL, kCFNumberIntType, &maxQP);
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_MaxAllowedFrameQP, qpNum);
     CFRelease(qpNum);
@@ -486,6 +506,7 @@ void *wd_h264cap_open(uint32_t display_id, int width, int height, int fps, int b
         cfg.queueDepth = 3;
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
 
+        cap.streamConfig = cfg;
         cap.sampleQueue = dispatch_queue_create("com.whitedesk.sck.h264", DISPATCH_QUEUE_SERIAL);
         cap.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:cap];
         NSError *addErr = nil;
@@ -529,6 +550,10 @@ void wd_h264cap_set_rate(void *handle, int fps, int bitrate) {
         if (fps > 0) cap->_fps = fps;
         if (bitrate > 0) cap->_bitrate = bitrate;
         [cap applyVTRates];
+        if (cap.stream && cap.streamConfig && fps > 0) {
+            cap.streamConfig.minimumFrameInterval = CMTimeMake(1, fps);
+            [cap.stream updateConfiguration:cap.streamConfig completionHandler:^(NSError *e) {}];
+        }
     }
 }
 
@@ -538,6 +563,13 @@ int wd_h264cap_next(void *handle, int wait_ms, int force_idr,
     if (!handle || !out_data || !out_len || !out_key) return -1;
     @autoreleasepool {
         WDH264StreamDelegate *cap = (__bridge WDH264StreamDelegate *)handle;
+        if (!force_idr && cap->_fps > 0 && cap->_lastFrameOutMs > 0) {
+            double minIv = (1000.0 / (double)cap->_fps) - 1.5;
+            double elapsed = wd_now_ms() - cap->_lastFrameOutMs;
+            if (elapsed < minIv) {
+                usleep((useconds_t)((minIv - elapsed) * 1000.0));
+            }
+        }
         double t0 = wd_now_ms();
         CVPixelBufferRef pix = NULL;
 
@@ -636,8 +668,9 @@ int wd_h264cap_next(void *handle, int wait_ms, int force_idr,
         *out_data = cp;
         *out_len = len;
         *out_key = key;
+        cap->_lastFrameOutMs = wd_now_ms();
         if (key || force_idr) {
-            cap->_lastKeyMs = wd_now_ms();
+            cap->_lastKeyMs = cap->_lastFrameOutMs;
             cap->_dirtyRun = 0;
         }
         return 1;

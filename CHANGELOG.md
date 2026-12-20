@@ -2,6 +2,20 @@
 
 WhiteDesk 的版本变更记录。每次发布新版时，`scripts/sync_readme.py` 会自动读取本文件顶部最新条目，同步更新中英文 README 的「最新更新 / What's New」卡片以及 GitHub Release 发布说明。
 
+## [v1.2.4] - 2026-12-20
+
+### 中文更新摘要
+- **顶栏独立「设置 ▾」按钮（Windows + macOS）**：远控窗口顶栏右侧新增原生「设置 ▾」下拉按钮（不抢占键盘焦点），集中提供窗口大小预设、画质模式、帧率上限、远程显示器切换、按键映射与快捷工具。
+- **窗口位置/大小记忆与预设**：自动记住主窗口位置及每台被控设备的远控窗口位置、尺寸与最大化状态（多屏断连自动回拉到可见区域，原子写入 `config.json`）；支持「记忆上次窗口 / 自适应屏幕 / 原始像素 1:1 / 1280×720 / 1440×900 / 1600×900 / 1920×1080 / 最大化 / 全屏」预设。
+- **画质与帧率设置真实生效**：重新划分 4 档独立 H.264 码率/QP 档位（流畅 `8M` / 均衡 `22M` / 自动 `38M` / 超清 `60M`，并按分辨率与帧率动态缩放），切换画质时重启硬件编码器即时生效；双端补全严格帧率上限节流（`30 / 60 / 120 FPS`），不再出现“选项看着不同但实际画质/帧率没变化”。
+
+### Highlights (EN)
+- **Dedicated top-bar **Settings ▾** button (Windows + macOS)**: Added a non-focus-stealing native dropdown button on the right edge of every viewer window top bar with cascading menus for window size presets, quality modes, FPS caps, monitor switching, key mapping, and quick tools.
+- **Window geometry memory & size presets**: Automatically persists the launcher position and per-peer viewer bounds/maximized state (with atomic `config.json` writes and multi-monitor off-screen clamping). Includes presets for Remember Last, Fit Screen, 1:1 Native, `1280×720`, `1440×900`, `1600×900`, `1920×1080`, Maximize, and Fullscreen.
+- **Genuine quality & FPS enforcement**: Split H.264 profiles into 4 clearly distinct bitrate/QP tiers (Smooth `8M`, Balanced `22M`, Auto `38M`, Sharp `60M`, scaled by resolution and FPS), reopens the hardware encoder on every quality mode change, and enforces exact `30 / 60 / 120 FPS` pacing on both Windows and macOS.
+
+---
+
 ## [v1.2.3] - 2026-12-19
 
 ### 中文更新摘要

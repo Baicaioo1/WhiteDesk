@@ -193,6 +193,14 @@ func newLauncher(cfg *config.Config, startInTray, postUpdate bool) *launcher {
 	w, h := int(r.Right-r.Left), int(r.Bottom-r.Top)
 	x := int(work.Left) + (int(work.Right-work.Left)-w)/2
 	y := int(work.Top) + (int(work.Bottom-work.Top)-h)/2
+	if cfg.LauncherWin.Valid {
+		var screens []config.ScreenRect
+		for _, rc := range win.AllMonitorWorkRects() {
+			screens = append(screens, config.ScreenRect{X: int(rc.Left), Y: int(rc.Top), W: int(rc.Right - rc.Left), H: int(rc.Bottom - rc.Top)})
+		}
+		cb := config.ClampWindowBounds(config.WindowBounds{X: cfg.LauncherWin.X, Y: cfg.LauncherWin.Y, W: w, H: h, Valid: true}, screens, w, h)
+		x, y = cb.X, cb.Y
+	}
 	win.MoveWindow(l.hwnd, x, y, w, h)
 
 	l.build()
@@ -849,12 +857,17 @@ func (l *launcher) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, bo
 	case wmUpdateReady:
 		l.handleUpdateReady()
 		return 0, true
+	case win.WM_EXITSIZEMOVE:
+		l.saveLauncherBounds()
+		return 0, true
 	case win.WM_CLOSE:
+		l.saveLauncherBounds()
 		// Closing the window hides LanDesk to the system tray (status bar) instead
 		// of terminating it, matching NetEase UU Remote / modern background utilities.
 		l.hideToTray()
 		return 0, true
 	case win.WM_DESTROY:
+		l.saveLauncherBounds()
 		win.KillTimer(hwnd, timerDaemonSync)
 		l.tray.Close()
 		l.surf.Close()
@@ -862,6 +875,23 @@ func (l *launcher) wndProc(hwnd uintptr, msg uint32, w, lp uintptr) (uintptr, bo
 		return 0, true
 	}
 	return 0, false
+}
+
+func (l *launcher) saveLauncherBounds() {
+	if l.hwnd == 0 || win.IsIconic(l.hwnd) {
+		return
+	}
+	wp := win.GetWindowPlacement(l.hwnd)
+	rc := wp.RcNormalPosition
+	w, h := int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
+	if w < 200 || h < 200 {
+		return
+	}
+	b := config.WindowBounds{X: int(rc.Left), Y: int(rc.Top), W: w, H: h, Valid: true}
+	if !l.cfg.LauncherWin.Valid || l.cfg.LauncherWin.X != b.X || l.cfg.LauncherWin.Y != b.Y {
+		l.cfg.LauncherWin = b
+		_ = l.cfg.Save()
+	}
 }
 
 func (l *launcher) isHostActive() bool {

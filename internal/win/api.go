@@ -93,6 +93,8 @@ var (
 	pFillRect                      = user32.NewProc("FillRect")
 	pGetDpiForWindow               = user32.NewProc("GetDpiForWindow")
 	pIsIconic                      = user32.NewProc("IsIconic")
+	pIsZoomed                      = user32.NewProc("IsZoomed")
+	pClientToScreen                = user32.NewProc("ClientToScreen")
 	pAdjustWindowRectEx            = user32.NewProc("AdjustWindowRectEx")
 
 	pCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
@@ -166,10 +168,14 @@ const (
 	WM_XBUTTONDBLCLK   = 0x020D
 	WM_MOUSEHWHEEL     = 0x020E
 	WM_CAPTURECHANGED  = 0x0215
+	WM_EXITSIZEMOVE    = 0x0232
 	WM_DROPFILES       = 0x0233
 	WM_DPICHANGED      = 0x02E0
 	WM_CLIPBOARDUPDATE = 0x031D
 	WM_APP             = 0x8000
+
+	SIZE_RESTORED  = 0
+	SIZE_MAXIMIZED = 2
 
 	WS_OVERLAPPED       = 0x00000000
 	WS_POPUP            = 0x80000000
@@ -219,6 +225,7 @@ const (
 	MONITOR_DEFAULTTONEAREST = 2
 
 	MF_STRING    = 0x0000
+	MF_POPUP     = 0x0010
 	MF_SEPARATOR = 0x0800
 	MF_CHECKED   = 0x0008
 	MF_UNCHECKED = 0x0000
@@ -588,6 +595,40 @@ func MonitorRectForWindow(h uintptr) (mon, work RECT) {
 	mi.CbSize = uint32(unsafe.Sizeof(mi))
 	pGetMonitorInfoW.Call(hm, uintptr(unsafe.Pointer(&mi)))
 	return mi.RcMonitor, mi.RcWork
+}
+
+func IsZoomed(h uintptr) bool {
+	r, _, _ := pIsZoomed.Call(h)
+	return r != 0
+}
+
+func ClientToScreen(h uintptr, x, y int) (int, int) {
+	pt := POINT{X: int32(x), Y: int32(y)}
+	pClientToScreen.Call(h, uintptr(unsafe.Pointer(&pt)))
+	return int(pt.X), int(pt.Y)
+}
+
+var (
+	enumWorkMu    uintptr
+	enumWorkRects []RECT
+	enumWorkCB    = syscall.NewCallback(func(hm, _, _, _ uintptr) uintptr {
+		var mi MONITORINFOEXW
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		if r, _, _ := pGetMonitorInfoW.Call(hm, uintptr(unsafe.Pointer(&mi))); r != 0 {
+			enumWorkRects = append(enumWorkRects, mi.RcWork)
+		}
+		return 1
+	})
+)
+
+// AllMonitorWorkRects returns the usable work area of every active display.
+func AllMonitorWorkRects() []RECT {
+	_ = enumWorkMu
+	enumWorkRects = nil
+	pEnumDisplayMonitors.Call(0, 0, enumWorkCB, 0)
+	out := make([]RECT, len(enumWorkRects))
+	copy(out, enumWorkRects)
+	return out
 }
 
 func AdjustWindowRect(r *RECT, style uintptr) {

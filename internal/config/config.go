@@ -12,47 +12,80 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // DefaultPort is the TCP port of the host service.
 const DefaultPort = 7890
 
+// Viewer window size presets.
+const (
+	PresetRemember = "remember"
+	PresetFit      = "fit"
+	PresetNative   = "1:1"
+	Preset720p     = "1280x720"
+	Preset900p     = "1440x900"
+	Preset1600     = "1600x900"
+	Preset1080p    = "1920x1080"
+)
+
+// WindowBounds stores a window's normal position/size plus maximized flag.
+type WindowBounds struct {
+	X         int  `json:"x"`
+	Y         int  `json:"y"`
+	W         int  `json:"w"`
+	H         int  `json:"h"`
+	Maximized bool `json:"maximized,omitempty"`
+	Valid     bool `json:"valid,omitempty"`
+}
+
+// ScreenRect represents a usable monitor work-area rectangle.
+type ScreenRect struct {
+	X, Y, W, H int
+}
+
 // Config holds persistent settings shared between the UI and SYSTEM service.
 type Config struct {
-	DeviceID               string      `json:"deviceId,omitempty"`
-	DeviceName             string      `json:"deviceName,omitempty"`
-	Password               string      `json:"password"`
-	Port                   int         `json:"port"`
-	InboxDir               string      `json:"inboxDir"`
-	HostEnabled            bool        `json:"hostEnabled"`
-	AutoFileLimitMB        int         `json:"autoFileLimitMB"` // clipboard files above this need confirmation
-	Mode                   int         `json:"mode"`
-	FPS                    int         `json:"fps"`
-	StreamVer              int         `json:"streamVer,omitempty"`
-	LastHost               string      `json:"lastHost"`
-	LastPassword           string      `json:"lastPassword"`
-	SavedPeers             []SavedPeer `json:"savedPeers,omitempty"`
-	MacCmdMode             int         `json:"macCmdMode,omitempty"`  // 0=Auto(Win->Ctrl,Mac->Cmd), 1=Ctrl, 2=Win/Cmd
-	WinCtrlMode            int         `json:"winCtrlMode,omitempty"` // 0=Auto(Mac->Cmd,Win->Ctrl), 1=Always Ctrl
-	MacPermAsked           bool        `json:"macPermAsked,omitempty"`
-	MacPermEverGranted     bool        `json:"macPermEverGranted,omitempty"`
-	MacLastBinHash         string      `json:"macLastBinHash,omitempty"`
-	MacUpgradeNotifiedHash string      `json:"macUpgradeNotifiedHash,omitempty"`
-	AutoCheckUpdate        *bool       `json:"autoCheckUpdate,omitempty"`      // nil defaults to true
-	SuppressUpdatePrompt   bool        `json:"suppressUpdatePrompt,omitempty"` // silences automatic startup popups
+	DeviceID               string       `json:"deviceId,omitempty"`
+	DeviceName             string       `json:"deviceName,omitempty"`
+	Password               string       `json:"password"`
+	Port                   int          `json:"port"`
+	InboxDir               string       `json:"inboxDir"`
+	HostEnabled            bool         `json:"hostEnabled"`
+	AutoFileLimitMB        int          `json:"autoFileLimitMB"` // clipboard files above this need confirmation
+	Mode                   int          `json:"mode"`
+	FPS                    int          `json:"fps"`
+	StreamVer              int          `json:"streamVer,omitempty"`
+	LastHost               string       `json:"lastHost"`
+	LastPassword           string       `json:"lastPassword"`
+	SavedPeers             []SavedPeer  `json:"savedPeers,omitempty"`
+	LauncherWin            WindowBounds `json:"launcherWin,omitempty"`
+	ViewerWin              WindowBounds `json:"viewerWin,omitempty"`
+	ViewerPreset           string       `json:"viewerPreset,omitempty"`
+	MacCmdMode             int          `json:"macCmdMode,omitempty"`  // 0=Auto(Win->Ctrl,Mac->Cmd), 1=Ctrl, 2=Win/Cmd
+	WinCtrlMode            int          `json:"winCtrlMode,omitempty"` // 0=Auto(Mac->Cmd,Win->Ctrl), 1=Always Ctrl
+	MacPermAsked           bool         `json:"macPermAsked,omitempty"`
+	MacPermEverGranted     bool         `json:"macPermEverGranted,omitempty"`
+	MacLastBinHash         string       `json:"macLastBinHash,omitempty"`
+	MacUpgradeNotifiedHash string       `json:"macUpgradeNotifiedHash,omitempty"`
+	AutoCheckUpdate        *bool        `json:"autoCheckUpdate,omitempty"`      // nil defaults to true
+	SuppressUpdatePrompt   bool         `json:"suppressUpdatePrompt,omitempty"` // silences automatic startup popups
 
 	path string
 }
 
-// SavedPeer remembers a remote computer's identity, custom remark, and password.
+var configSaveMu sync.Mutex
+
+// SavedPeer remembers a remote computer's identity, custom remark, password, and window geometry.
 type SavedPeer struct {
-	DeviceID  string `json:"id,omitempty"`
-	Addr      string `json:"addr"`
-	Name      string `json:"name,omitempty"`
-	Remark    string `json:"remark,omitempty"`
-	Password  string `json:"password,omitempty"`
-	UpdatedAt int64  `json:"updatedAt"`
+	DeviceID  string        `json:"id,omitempty"`
+	Addr      string        `json:"addr"`
+	Name      string        `json:"name,omitempty"`
+	Remark    string        `json:"remark,omitempty"`
+	Password  string        `json:"password,omitempty"`
+	Window    *WindowBounds `json:"window,omitempty"`
+	UpdatedAt int64         `json:"updatedAt"`
 }
 
 // DaemonState is written periodically by the background SYSTEM host agent so
@@ -202,6 +235,15 @@ func Load() *Config {
 			}
 			if len(c.SavedPeers) == 0 && len(uc.SavedPeers) > 0 {
 				c.SavedPeers = uc.SavedPeers
+			}
+			if !c.LauncherWin.Valid && uc.LauncherWin.Valid {
+				c.LauncherWin = uc.LauncherWin
+			}
+			if !c.ViewerWin.Valid && uc.ViewerWin.Valid {
+				c.ViewerWin = uc.ViewerWin
+			}
+			if c.ViewerPreset == "" && uc.ViewerPreset != "" {
+				c.ViewerPreset = uc.ViewerPreset
 			}
 			if c.DeviceName == "" && uc.DeviceName != "" {
 				c.DeviceName = uc.DeviceName
@@ -371,6 +413,10 @@ func (c *Config) RememberPeerWithID(deviceID, addr, name, password string) {
 			if out[0].Password == "" && p.Password != "" {
 				out[0].Password = p.Password
 			}
+			if out[0].Window == nil && p.Window != nil {
+				w := *p.Window
+				out[0].Window = &w
+			}
 			continue
 		}
 		out = append(out, p)
@@ -516,15 +562,165 @@ func (c *Config) LookupPasswordWithID(deviceID, addr, name string) (string, bool
 	return "", false
 }
 
-// Save writes the config to both SharedDir (when accessible) and UserDir so
+// NormalizeViewerPreset validates a viewer window size preset string.
+func NormalizeViewerPreset(p string) string {
+	switch p {
+	case PresetRemember, PresetFit, PresetNative, Preset720p, Preset900p, Preset1600, Preset1080p:
+		return p
+	default:
+		return PresetRemember
+	}
+}
+
+// PresetVideoSize returns the logical video canvas size for fixed/1:1 presets.
+func PresetVideoSize(preset string, remoteW, remoteH int, backingScale float64) (w, h int, ok bool) {
+	switch preset {
+	case Preset720p:
+		return 1280, 720, true
+	case Preset900p:
+		return 1440, 900, true
+	case Preset1600:
+		return 1600, 900, true
+	case Preset1080p:
+		return 1920, 1080, true
+	case PresetNative:
+		if remoteW <= 0 || remoteH <= 0 {
+			return 0, 0, false
+		}
+		if backingScale > 1.0 {
+			w = int(float64(remoteW)/backingScale + 0.5)
+			h = int(float64(remoteH)/backingScale + 0.5)
+		} else {
+			w, h = remoteW, remoteH
+		}
+		if w < 320 {
+			w = 320
+		}
+		if h < 200 {
+			h = 200
+		}
+		return w, h, true
+	default:
+		return 0, 0, false
+	}
+}
+
+// SaveViewerWindow stores the window bounds both globally and on the matching peer.
+func (c *Config) SaveViewerWindow(deviceID, addr, name string, b WindowBounds) {
+	if !b.Valid || b.W < 320 || b.H < 200 {
+		return
+	}
+	configSaveMu.Lock()
+	defer configSaveMu.Unlock()
+	c.ViewerWin = b
+	norm := NormalizePeerAddr(addr)
+	hostOnly := peerHostOnly(norm)
+	deviceID = strings.TrimSpace(deviceID)
+	name = strings.TrimSpace(name)
+	for i := range c.SavedPeers {
+		if samePeerIdentity(c.SavedPeers[i], deviceID, norm, hostOnly, name) {
+			cp := b
+			c.SavedPeers[i].Window = &cp
+			return
+		}
+	}
+}
+
+// LookupViewerWindow returns the remembered bounds for a peer, falling back to global ViewerWin.
+func (c *Config) LookupViewerWindow(deviceID, addr, name string) (WindowBounds, bool) {
+	configSaveMu.Lock()
+	defer configSaveMu.Unlock()
+	norm := NormalizePeerAddr(addr)
+	hostOnly := peerHostOnly(norm)
+	deviceID = strings.TrimSpace(deviceID)
+	name = strings.TrimSpace(name)
+	for _, p := range c.SavedPeers {
+		if p.Window != nil && p.Window.Valid && p.Window.W >= 400 && p.Window.H >= 280 &&
+			samePeerIdentity(p, deviceID, norm, hostOnly, name) {
+			return *p.Window, true
+		}
+	}
+	if c.ViewerWin.Valid && c.ViewerWin.W >= 400 && c.ViewerWin.H >= 280 {
+		return c.ViewerWin, true
+	}
+	return WindowBounds{}, false
+}
+
+// ClampWindowBounds ensures b stays visible and fits within one of screens.
+func ClampWindowBounds(b WindowBounds, screens []ScreenRect, minW, minH int) WindowBounds {
+	if b.W < minW {
+		b.W = minW
+	}
+	if b.H < minH {
+		b.H = minH
+	}
+	if len(screens) == 0 {
+		return b
+	}
+	bestIdx := 0
+	bestArea := -1
+	for i, s := range screens {
+		x0 := max(b.X, s.X)
+		y0 := max(b.Y, s.Y)
+		x1 := min(b.X+b.W, s.X+s.W)
+		y1 := min(b.Y+b.H, s.Y+s.H)
+		if x1 > x0 && y1 > y0 {
+			iw, ih := x1-x0, y1-y0
+			if iw >= 100 && ih >= 80 && iw*ih > bestArea {
+				bestArea = iw * ih
+				bestIdx = i
+			}
+		}
+	}
+	scr := screens[bestIdx]
+	if scr.W > 0 && b.W > scr.W {
+		b.W = scr.W
+	}
+	if scr.H > 0 && b.H > scr.H {
+		b.H = scr.H
+	}
+	if bestArea < 0 {
+		b.X = scr.X + (scr.W-b.W)/2
+		b.Y = scr.Y + (scr.H-b.H)/2
+	} else {
+		if b.X < scr.X {
+			b.X = scr.X
+		}
+		if b.X+b.W > scr.X+scr.W {
+			b.X = scr.X + scr.W - b.W
+		}
+		if b.Y < scr.Y {
+			b.Y = scr.Y
+		}
+		if b.Y+b.H > scr.Y+scr.H {
+			b.Y = scr.Y + scr.H - b.H
+		}
+	}
+	b.Valid = true
+	return b
+}
+
+// Save writes the config atomically to both SharedDir (when accessible) and UserDir so
 // the SYSTEM daemon and user UI stay synchronized.
 func (c *Config) Save() error {
+	configSaveMu.Lock()
+	defer configSaveMu.Unlock()
 	b, _ := json.MarshalIndent(c, "", "  ")
+	writeAtomic := func(p string, perm os.FileMode) error {
+		tmp := p + ".tmp"
+		if err := os.WriteFile(tmp, b, perm); err == nil {
+			if err := os.Rename(tmp, p); err == nil {
+				return nil
+			}
+			_ = os.Remove(tmp)
+		}
+		return os.WriteFile(p, b, perm)
+	}
 	var firstErr error
 	if runtime.GOOS == "windows" {
 		sp := filepath.Join(SharedDir(), "config.json")
 		if err := os.MkdirAll(filepath.Dir(sp), 0o777); err == nil {
-			if err := os.WriteFile(sp, b, 0o666); err == nil {
+			if err := writeAtomic(sp, 0o666); err == nil {
 				c.path = sp
 			} else {
 				firstErr = err
@@ -534,7 +730,7 @@ func (c *Config) Save() error {
 	up := filepath.Join(UserDir(), "config.json")
 	if !isSystemProfile(up) {
 		if err := os.MkdirAll(filepath.Dir(up), 0o755); err == nil {
-			if err := os.WriteFile(up, b, 0o600); err == nil {
+			if err := writeAtomic(up, 0o600); err == nil {
 				return nil
 			} else if firstErr == nil {
 				firstErr = err

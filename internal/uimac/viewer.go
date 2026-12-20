@@ -244,16 +244,36 @@ func (v *macViewer) open(sess *viewer.Session) {
 	viewersMu.Unlock()
 
 	info := sess.Info()
+	preset := config.NormalizeViewerPreset(v.cfg.ViewerPreset)
+	saved, hasBounds := v.cfg.LookupViewerWindow(v.hostDevID, v.addr, v.hostName)
+	hb, bx, by, bw, bh, bmax := C.int(0), C.int(0), C.int(0), C.int(0), C.int(0), C.int(0)
+	if hasBounds {
+		hb = 1
+		bx, by, bw, bh = C.int(saved.X), C.int(saved.Y), C.int(saved.W), C.int(saved.H)
+		if saved.Maximized {
+			bmax = 1
+		}
+	}
 	ct := C.CString(v.title())
-	C.wd_viewer_create(C.int(v.id), ct, C.int(info.W), C.int(info.H), C.int(mode), C.int(fps), C.int(cmdMode))
+	cp := C.CString(preset)
+	C.wd_viewer_create(C.int(v.id), ct, C.int(info.W), C.int(info.H), C.int(mode), C.int(fps), C.int(cmdMode), cp, hb, bx, by, bw, bh, bmax)
 	C.free(unsafe.Pointer(ct))
+	C.free(unsafe.Pointer(cp))
 
 	if layerPtr := C.wd_viewer_get_video_layer(C.int(v.id)); layerPtr != nil {
 		v.sink = mac.NewH264Sink(layerPtr)
 		sess.SetH264Sink(v.sink)
 	}
-	if info.W > 0 && info.H > 0 {
+	if preset == config.PresetRemember && hasBounds {
+		v.mu.Lock()
 		v.sized = true
+		v.mu.Unlock()
+	} else if preset != config.PresetFit && preset != config.PresetNative {
+		v.mu.Lock()
+		v.sized = true
+		v.mu.Unlock()
+	}
+	if info.W > 0 && info.H > 0 {
 		v.onScreenInfo(info)
 	}
 	if gApp != nil {
@@ -810,9 +830,12 @@ func goViewerOnMenuAction(id, action, param C.int) {
 	switch int(action) {
 	case menuActMonitor:
 		vs.Monitor = int(param)
-		v.mu.Lock()
-		v.sized = false
-		v.mu.Unlock()
+		p := config.NormalizeViewerPreset(v.cfg.ViewerPreset)
+		if p == config.PresetFit || p == config.PresetNative {
+			v.mu.Lock()
+			v.sized = false
+			v.mu.Unlock()
+		}
 		sess.SetVideo(vs)
 	case menuActMode:
 		vs.Mode = int(param)
@@ -843,7 +866,64 @@ func goViewerOnMenuAction(id, action, param C.int) {
 		C.free(unsafe.Pointer(cs))
 		return
 	}
-	C.wd_viewer_update_checks(C.int(v.id), C.int(vs.Mode), C.int(vs.FPS), C.int(v.cfg.MacCmdMode))
+	cp := C.CString(config.NormalizeViewerPreset(v.cfg.ViewerPreset))
+	C.wd_viewer_update_checks(C.int(v.id), C.int(vs.Mode), C.int(vs.FPS), C.int(v.cfg.MacCmdMode), cp)
+	C.free(unsafe.Pointer(cp))
+}
+
+//export goViewerOnPresetAction
+func goViewerOnPresetAction(id C.int, presetC *C.char) {
+	v := getMacViewer(int(id))
+	if v == nil || presetC == nil {
+		return
+	}
+	preset := config.NormalizeViewerPreset(C.GoString(presetC))
+	v.cfg.ViewerPreset = preset
+	_ = v.cfg.Save()
+	var rw, rh int
+	v.mu.Lock()
+	sess := v.sess
+	v.sized = true
+	v.mu.Unlock()
+	if sess != nil {
+		info := sess.Info()
+		rw, rh = info.W, info.H
+	}
+	cp := C.CString(preset)
+	C.wd_viewer_apply_size_preset(C.int(v.id), cp, C.int(rw), C.int(rh))
+	C.free(unsafe.Pointer(cp))
+}
+
+//export goViewerOnBoundsChanged
+func goViewerOnBoundsChanged(id, x, y, w, h, maximized, userResized C.int) {
+	v := getMacViewer(int(id))
+	if v == nil {
+		return
+	}
+	b := config.WindowBounds{
+		X:         int(x),
+		Y:         int(y),
+		W:         int(w),
+		H:         int(h),
+		Maximized: maximized != 0,
+		Valid:     true,
+	}
+	v.cfg.SaveViewerWindow(v.hostDevID, v.addr, v.hostName, b)
+	if userResized != 0 && config.NormalizeViewerPreset(v.cfg.ViewerPreset) != config.PresetRemember {
+		v.cfg.ViewerPreset = config.PresetRemember
+		v.mu.Lock()
+		sess := v.sess
+		v.mu.Unlock()
+		mode, fps := v.cfg.Mode, v.cfg.FPS
+		if sess != nil {
+			vs := sess.Settings()
+			mode, fps = vs.Mode, vs.FPS
+		}
+		cp := C.CString(config.PresetRemember)
+		C.wd_viewer_update_checks(C.int(v.id), C.int(mode), C.int(fps), C.int(v.cfg.MacCmdMode), cp)
+		C.free(unsafe.Pointer(cp))
+	}
+	_ = v.cfg.Save()
 }
 
 //export goViewerOnClosed

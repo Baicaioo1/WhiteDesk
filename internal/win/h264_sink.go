@@ -295,15 +295,21 @@ func (v *H264View) createBackBufferView() error {
 	return nil
 }
 
-// Resize asynchronously resizes the D3D11 child surface without blocking the UI thread.
+// Resize asynchronously resizes the D3D11 child surface at (0,0).
 func (v *H264View) Resize(cw, ch int) {
+	v.SetBounds(0, 0, cw, ch)
+}
+
+// SetBounds moves and resizes the D3D11 child surface without blocking the UI thread.
+func (v *H264View) SetBounds(x, y, cw, ch int) {
 	if cw <= 0 || ch <= 0 {
 		return
 	}
 	v.targetW.Store(int32(cw))
 	v.targetH.Store(int32(ch))
 	if h := v.childHwnd.Load(); h != 0 {
-		SetWindowPos(h, 0, 0, 0, cw, ch, swpNoActNoZAsync)
+		const flags = SWP_NOZORDER | SWP_NOOWNERZORDER | 0x0010 /*SWP_NOACTIVATE*/ | 0x4000 /*SWP_ASYNCWINDOWPOS*/
+		SetWindowPos(h, 0, x, y, cw, ch, flags)
 	}
 	v.needRepnt.Store(true)
 }

@@ -176,6 +176,9 @@ func Run() {
 	}
 
 	cfg := config.Load()
+	if cfg.LauncherWin.Valid {
+		C.wd_ui_set_launcher_pos(C.int(cfg.LauncherWin.X), C.int(cfg.LauncherWin.Y), 1)
+	}
 	autoEnabled := mac.AutostartEnabled()
 	if autoEnabled {
 		// Keep LaunchAgent path pointed to the currently running .app bundle (e.g. /Applications).
@@ -2062,6 +2065,22 @@ func goLauncherOnTrayAction(action C.int) {
 		} else {
 			gApp.logf("已恢复新版本更新弹窗提示")
 		}
+	}
+}
+
+//export goLauncherOnWindowMoved
+func goLauncherOnWindowMoved(x, y C.int) {
+	if gApp == nil {
+		return
+	}
+	gApp.mu.Lock()
+	changed := !gApp.cfg.LauncherWin.Valid || gApp.cfg.LauncherWin.X != int(x) || gApp.cfg.LauncherWin.Y != int(y)
+	if changed {
+		gApp.cfg.LauncherWin = config.WindowBounds{X: int(x), Y: int(y), W: 600, H: 656, Valid: true}
+	}
+	gApp.mu.Unlock()
+	if changed {
+		_ = gApp.cfg.Save()
 	}
 }
 

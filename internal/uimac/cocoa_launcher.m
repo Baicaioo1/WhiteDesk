@@ -82,6 +82,9 @@ static NSImage *wd_image_from_bgra(const uint8_t *bgra, int px, NSSize logicalSi
 static WDLauncherController *g_launcher = nil;
 static int g_cached_auto_check = 1;
 static int g_cached_suppress_prompt = 0;
+static int g_init_lx = 0;
+static int g_init_ly = 0;
+static int g_has_init_lpos = 0;
 
 @implementation WDCanvasView
 
@@ -398,7 +401,32 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     self.window.backgroundColor = [NSColor colorWithSRGBRed:0.949 green:0.949 blue:0.969 alpha:1.0];
-    [self.window center];
+    if (g_has_init_lpos) {
+        NSRect wf = self.window.frame;
+        wf.origin = NSMakePoint((CGFloat)g_init_lx, (CGFloat)g_init_ly);
+        NSScreen *best = [NSScreen mainScreen];
+        CGFloat bestArea = -1.0;
+        for (NSScreen *s in [NSScreen screens]) {
+            NSRect inter = NSIntersectionRect(wf, s.visibleFrame);
+            CGFloat area = inter.size.width * inter.size.height;
+            if (inter.size.width >= 100 && inter.size.height >= 80 && area > bestArea) {
+                bestArea = area;
+                best = s;
+            }
+        }
+        if (best && bestArea > 0) {
+            NSRect vis = best.visibleFrame;
+            if (wf.origin.x < vis.origin.x) wf.origin.x = vis.origin.x;
+            if (wf.origin.x + wf.size.width > NSMaxX(vis)) wf.origin.x = NSMaxX(vis) - wf.size.width;
+            if (wf.origin.y < vis.origin.y) wf.origin.y = vis.origin.y;
+            if (wf.origin.y + wf.size.height > NSMaxY(vis)) wf.origin.y = NSMaxY(vis) - wf.size.height;
+            [self.window setFrameOrigin:wf.origin];
+        } else {
+            [self.window center];
+        }
+    } else {
+        [self.window center];
+    }
 
     self.canvasView = [[WDCanvasView alloc] initWithFrame:rect];
     self.canvasView.controller = self;
@@ -457,9 +485,20 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (self.window && !self.window.miniaturized) {
+        NSRect f = self.window.frame;
+        goLauncherOnWindowMoved((int)f.origin.x, (int)f.origin.y);
+    }
     self.quitting = YES;
     goLauncherOnQuitApp();
     return NSTerminateNow;
+}
+
+- (void)windowDidMove:(NSNotification *)notification {
+    if (notification.object == self.window && self.window.isVisible && !self.window.miniaturized) {
+        NSRect f = self.window.frame;
+        goLauncherOnWindowMoved((int)f.origin.x, (int)f.origin.y);
+    }
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
@@ -476,6 +515,8 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
         return NO;
     }
     if (sender == self.window && !self.quitting) {
+        NSRect f = self.window.frame;
+        goLauncherOnWindowMoved((int)f.origin.x, (int)f.origin.y);
         [self.window orderOut:nil];
         return NO;
     }
@@ -646,6 +687,12 @@ void wd_ui_set_update_menu_state(int auto_check, int suppress_prompt) {
         if (g_launcher.appSuppressUpdateItem)  g_launcher.appSuppressUpdateItem.state = suppSt;
         if (g_launcher.traySuppressUpdateItem) g_launcher.traySuppressUpdateItem.state = suppSt;
     });
+}
+
+void wd_ui_set_launcher_pos(int x, int y, int has_pos) {
+    g_init_lx = x;
+    g_init_ly = y;
+    g_has_init_lpos = has_pos ? 1 : 0;
 }
 
 void wd_ui_set_pw_field(const char *pw) {

@@ -975,13 +975,17 @@ func writableDir(dir string) bool {
 
 const maxInflight = 2
 
-func calcBitrate(w, h, fps, mode int) int {
-	base := 38_000_000 // 1080p balanced default: 38 Mbps burst headroom (0 bps when static)
+// CalcBitrate computes a distinct target H.264 bitrate (bps) for each quality
+// mode, scaled by pixel area and frame-rate cap.
+func CalcBitrate(w, h, fps, mode int) int {
+	base, capBR := 38_000_000, 65_000_000 // ModeAuto default
 	switch mode {
 	case proto.ModeSmooth:
-		base = 14_000_000
+		base, capBR = 8_000_000, 20_000_000
+	case proto.ModeBalanced:
+		base, capBR = 22_000_000, 42_000_000
 	case proto.ModeSharp:
-		base = 56_000_000
+		base, capBR = 60_000_000, 100_000_000
 	}
 	scale := float64(max(1, w*h)) / (1920.0 * 1080.0)
 	if scale < 0.5 {
@@ -989,10 +993,21 @@ func calcBitrate(w, h, fps, mode int) int {
 	} else if scale > 2.4 {
 		scale = 2.4
 	}
-	if fps > 60 {
-		scale *= 1.2
+	switch {
+	case fps > 60:
+		scale *= 1.25
+	case fps > 0 && fps <= 30:
+		scale *= 0.72
 	}
-	return min(int(float64(base)*scale), 80_000_000)
+	br := int(float64(base) * scale)
+	if br < 2_000_000 {
+		return 2_000_000
+	}
+	return min(br, capBR)
+}
+
+func calcBitrate(w, h, fps, mode int) int {
+	return CalcBitrate(w, h, fps, mode)
 }
 
 func sameMonitors(a, b []proto.Monitor) bool {
@@ -1211,9 +1226,7 @@ func (s *Server) handleVideo(c *proto.Conn) {
 			case <-idrReq:
 				forceIDR = true
 			case v := <-settings:
-				wasLossless := vs.Mode == proto.ModeLossless
-				nowLossless := v.Mode == proto.ModeLossless
-				reopen := v.Monitor != vs.Monitor || wasLossless != nowLossless
+				reopen := v.Monitor != vs.Monitor || v.Mode != vs.Mode
 				vs = v
 				if reopen {
 					open()

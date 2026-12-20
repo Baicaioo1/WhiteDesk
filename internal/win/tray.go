@@ -215,3 +215,64 @@ func ShowTrayMenu(hwnd uintptr, items []TrayMenuItem) uintptr {
 	PostMessage(hwnd, 0 /*WM_NULL*/, 0, 0)
 	return cmd
 }
+
+// PopupMenuItem describes one item (optionally with nested submenu items).
+type PopupMenuItem struct {
+	ID        uintptr
+	Text      string
+	Checked   bool
+	Disabled  bool
+	Separator bool
+	SubItems  []PopupMenuItem
+}
+
+func appendPopupItems(menu uintptr, items []PopupMenuItem) {
+	for _, it := range items {
+		if it.Separator {
+			AppendMenu(menu, MF_SEPARATOR, 0, "")
+			continue
+		}
+		if len(it.SubItems) > 0 {
+			sub, _, _ := pCreatePopupMenu.Call()
+			if sub != 0 {
+				appendPopupItems(sub, it.SubItems)
+				AppendMenu(menu, MF_STRING|MF_POPUP, sub, it.Text)
+			}
+			continue
+		}
+		flags := uint32(MF_STRING)
+		if it.Checked {
+			flags |= MF_CHECKED
+		}
+		if it.Disabled {
+			flags |= MF_GRAYED
+		}
+		AppendMenu(menu, flags, it.ID, it.Text)
+	}
+}
+
+// ShowPopupMenuAt displays a cascading popup menu anchored at screen coordinates (sx, sy).
+func ShowPopupMenuAt(hwnd uintptr, sx, sy int, rightAlign bool, items []PopupMenuItem) uintptr {
+	menu, _, _ := pCreatePopupMenu.Call()
+	if menu == 0 {
+		return 0
+	}
+	defer pDestroyMenu.Call(menu)
+	appendPopupItems(menu, items)
+	flags := uint32(tpmNonotify | tpmReturnCmd)
+	if rightAlign {
+		flags |= 0x0008 // TPM_RIGHTALIGN
+	}
+	SetForegroundWindow(hwnd)
+	cmd, _, _ := pTrackPopupMenu.Call(
+		menu,
+		uintptr(flags),
+		uintptr(sx),
+		uintptr(sy),
+		0,
+		hwnd,
+		0,
+	)
+	PostMessage(hwnd, 0 /*WM_NULL*/, 0, 0)
+	return cmd
+}

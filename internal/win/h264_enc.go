@@ -494,29 +494,45 @@ func (c *h264Capturer) applyRateControl() {
 	codecSetUI4(c.codec, &codecAPIAVEncCommonQualityVsSpeed, 70)
 	codecSetUI4(c.codec, &codecAPIAVEncMPVGOPSize, uint32(max(20, c.encFPS/2)))
 
-	// UnconstrainedVBR (2) with CBR (0) fallback + tight MaxQP ceiling so sudden
-	// window drags or fast scrolling after idle NEVER spike QP into blocky ghosting!
+	// UnconstrainedVBR (2) with CBR (0) fallback + resolution-independent MaxQP
+	// so Smooth / Balanced / Auto / Sharp produce clearly distinct fidelity.
 	if !codecSetUI4(c.codec, &codecAPIAVEncCommonRateControl, 2) {
 		codecSetUI4(c.codec, &codecAPIAVEncCommonRateControl, 0)
 	}
-	codecSetUI4(c.codec, &codecAPIAVEncCommonMeanBitRate, uint32(c.bitrate))
-	codecSetUI4(c.codec, &codecAPIAVEncCommonMaxBitRate, uint32(min(c.bitrate*2, 160_000_000)))
-	maxQP := uint32(24)
-	if c.bitrate >= 45_000_000 {
+	bpp := float64(c.bitrate) / float64(max(1, c.w*c.h))
+	var maxQP uint32
+	var maxBR int
+	switch {
+	case bpp >= 24:
+		maxQP = 16
+		maxBR = min(c.bitrate*2, 180_000_000)
+	case bpp >= 14:
 		maxQP = 22
-	} else if c.bitrate < 20_000_000 {
-		maxQP = 28
+		maxBR = min(c.bitrate*2, 120_000_000)
+	case bpp >= 7:
+		maxQP = 26
+		maxBR = min(c.bitrate*16/10, 70_000_000)
+	default:
+		maxQP = 32
+		maxBR = min(c.bitrate*14/10, 30_000_000)
 	}
+	codecSetUI4(c.codec, &codecAPIAVEncCommonMeanBitRate, uint32(c.bitrate))
+	codecSetUI4(c.codec, &codecAPIAVEncCommonMaxBitRate, uint32(maxBR))
 	codecSetUI4(c.codec, &codecAPIAVEncVideoMaxQP, maxQP)
 }
 
 func (c *h264Capturer) SetRate(fps, bitrate int) {
-	if fps > 0 {
+	changed := false
+	if fps > 0 && fps != c.fps {
 		c.fps = fps
 		c.encFPS = min(c.fps, max(30, c.monHz))
+		changed = true
 	}
 	if bitrate > 0 && bitrate != c.bitrate {
 		c.bitrate = bitrate
+		changed = true
+	}
+	if changed {
 		c.applyRateControl()
 	}
 }
@@ -566,11 +582,10 @@ func (c *h264Capturer) grabDesktop(waitMs int) (bool, error) {
 }
 
 func (c *h264Capturer) NextPacket(waitMs int, forceIDR bool) ([]byte, bool, float64, float64, error) {
-	// Only throttle when the monitor's physical refresh rate exceeds the requested
-	// FPS cap (e.g. 144Hz monitor capped to 60fps). Anchor pacing to lastCapAt
-	// (BEFORE encode) so encode latency never pushes us past a VSync edge!
-	if !forceIDR && c.monHz > c.fps+4 && !c.lastCapAt.IsZero() {
-		iv := time.Second/time.Duration(max(1, c.fps)) - 2*time.Millisecond
+	// Enforce the requested FPS cap consistently regardless of detected monitor Hz.
+	// Anchor pacing to lastCapAt (before encode) so encode latency doesn't skip VSync edges.
+	if !forceIDR && c.fps > 0 && !c.lastCapAt.IsZero() {
+		iv := time.Second/time.Duration(c.fps) - 1500*time.Microsecond
 		if rem := iv - time.Since(c.lastCapAt); rem > 0 {
 			time.Sleep(rem)
 		}

@@ -44,11 +44,11 @@
 <br />
 
 <!-- AUTO:WHATS_NEW -->
-## ✨ What's New in `v1.2.3` (2026-12-19)
+## ✨ What's New in `v1.2.4` (2026-12-20)
 
-- **Chunked CRC32 file transfers with auto-resume (protocol v2)**: Streams files in `2 MB` CRC32-verified chunks with a sliding ACK window into `.wdpart` staging files with atomic rename (including retry backoff for transient Windows AV locks). Transient LAN drops resume automatically from the exact byte offset without losing progress, while remaining backward-compatible with `v1.2.2` peers.
-- **Throughput & session resilience**: Tuned `ChanFile` sockets to `2 MB` TCP buffers and `256 KB` bufio buffers with rolling I/O deadlines, widened video heartbeat/reconnect timeouts during active bulk transfers so LAN saturation no longer kills sessions, and surfaced remote permanent errors (e.g. disk full, permission denied) immediately instead of masking them as `broken pipe`.
-- **macOS drag-and-drop fix & polish**: Fixed the Cocoa `performDragOperation:` selector typo and added `draggingUpdated:` so macOS drag-and-drop uploads fire properly; made host clipboard file scanning asynchronous, added live transfer speed & retry status in the viewer title bar, and added a `4 GB` clipboard temp-cache budget.
+- **Dedicated top-bar **Settings ▾** button (Windows + macOS)**: Added a non-focus-stealing native dropdown button on the right edge of every viewer window top bar with cascading menus for window size presets, quality modes, FPS caps, monitor switching, key mapping, and quick tools.
+- **Window geometry memory & size presets**: Automatically persists the launcher position and per-peer viewer bounds/maximized state (with atomic `config.json` writes and multi-monitor off-screen clamping). Includes presets for Remember Last, Fit Screen, 1:1 Native, `1280×720`, `1440×900`, `1600×900`, `1920×1080`, Maximize, and Fullscreen.
+- **Genuine quality & FPS enforcement**: Split H.264 profiles into 4 clearly distinct bitrate/QP tiers (Smooth `8M`, Balanced `22M`, Auto `38M`, Sharp `60M`, scaled by resolution and FPS), reopens the hardware encoder on every quality mode change, and enforces exact `30 / 60 / 120 FPS` pacing on both Windows and macOS.
 
 <sub>Full history in [CHANGELOG.md](../CHANGELOG.md) · Release versions and file sizes auto-sync on every publish</sub>
 <!-- /AUTO:WHATS_NEW -->
