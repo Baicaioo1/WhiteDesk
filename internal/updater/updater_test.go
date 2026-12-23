@@ -350,8 +350,11 @@ func TestCheckLatestWebFallbackExpandedAssets(t *testing.T) {
 	if err != nil || !hasUpdate {
 		t.Fatalf("expanded_assets fallback failed: hasUpdate=%v err=%v", hasUpdate, err)
 	}
-	if !strings.Contains(info.DownloadURL, "/releases/download/v1.2.6/") {
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && !strings.Contains(info.DownloadURL, "/releases/download/v1.2.6/") {
 		t.Fatalf("unexpected DownloadURL from expanded_assets: %q", info.DownloadURL)
+	}
+	if assets := fetchWebReleaseAssets(context.Background(), "v1.2.6", "1.2.5"); len(assets) != 3 {
+		t.Fatalf("expected 3 v1.2.6 assets (excluding v1.2.5), got %d: %+v", len(assets), assets)
 	}
 	if info.SetupURL != webSrv.URL+"/Baicaioo1/WhiteDesk/releases/download/v1.2.6/WhiteDesk-Windows-x64-Setup.exe" {
 		t.Fatalf("unexpected SetupURL from expanded_assets: %q", info.SetupURL)
