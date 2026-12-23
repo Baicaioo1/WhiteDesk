@@ -17,18 +17,19 @@ import (
 // PreparedUpdate represents a verified, unpacked macOS application update
 // ready to replace the running bundle or executable cleanly.
 type PreparedUpdate struct {
-	stageDir   string
-	newApp     string
-	targetPath string
-	isBundle   bool
-	needsAdmin bool
+	stageDir        string
+	newApp          string
+	targetPath      string
+	expectedVersion string
+	isBundle        bool
+	needsAdmin      bool
 }
 
 // Prepare downloads, SHA-256 verifies, unpacks, and signature-checks the latest
 // macOS update without disrupting the running app.
 func Prepare(ctx context.Context, info *ReleaseInfo, onProgress ProgressFunc) (*PreparedUpdate, error) {
-	if info == nil || !SafeHTTPURL(info.DownloadURL) {
-		return nil, fmt.Errorf("未找到可用的 macOS 安装包下载地址")
+	if info == nil || !SafeDownloadURL(info.DownloadURL) {
+		return nil, fmt.Errorf("未找到可信的 macOS 安装包下载地址")
 	}
 	lowerName := strings.ToLower(info.AssetName)
 	if !strings.HasSuffix(lowerName, ".zip") && !strings.HasSuffix(lowerName, ".dmg") {
@@ -58,13 +59,16 @@ func Prepare(ctx context.Context, info *ReleaseInfo, onProgress ProgressFunc) (*
 		}
 	}()
 
-	var expectedSHA string
-	if info.ChecksumsURL != "" && info.AssetName != "" {
-		reportProgress(onProgress, "正在获取更新校验信息…", -1)
-		expectedSHA, err = FetchExpectedSHA256(ctx, info.ChecksumsURL, info.AssetName)
-		if err != nil {
-			return nil, err
+	if info.ChecksumsURL == "" || info.AssetName == "" {
+		return nil, fmt.Errorf("未找到官方 SHA256SUMS.txt 校验清单，已中止自动更新")
+	}
+	reportProgress(onProgress, "正在获取更新校验信息…", -1)
+	expectedSHA, err := FetchExpectedSHA256(ctx, info.ChecksumsURL, info.AssetName)
+	if err != nil || expectedSHA == "" {
+		if err == nil {
+			err = fmt.Errorf("校验清单未包含 %s", info.AssetName)
 		}
+		return nil, err
 	}
 
 	ext := ".zip"
@@ -120,11 +124,12 @@ func Prepare(ctx context.Context, info *ReleaseInfo, onProgress ProgressFunc) (*
 
 	keepStage = true
 	return &PreparedUpdate{
-		stageDir:   stageDir,
-		newApp:     newApp,
-		targetPath: targetPath,
-		isBundle:   isBundle,
-		needsAdmin: !isDirWritable(filepath.Dir(targetPath)),
+		stageDir:        stageDir,
+		newApp:          newApp,
+		targetPath:      targetPath,
+		expectedVersion: strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(info.Version), "v"), "V"),
+		isBundle:        isBundle,
+		needsAdmin:      !isDirWritable(filepath.Dir(targetPath)),
 	}, nil
 }
 
@@ -142,6 +147,29 @@ func relaunchShellCmd(isBundle bool) string {
 	return wait + `sleep 0.2; "$2" >/dev/null 2>&1 &`
 }
 
+func readBundleShortVersionFromDisk(appPath string) string {
+	data, err := os.ReadFile(filepath.Join(appPath, "Contents", "Info.plist"))
+	if err != nil {
+		return ""
+	}
+	s := string(data)
+	idx := strings.Index(s, "<key>CFBundleShortVersionString</key>")
+	if idx < 0 {
+		return ""
+	}
+	rest := s[idx+len("<key>CFBundleShortVersionString</key>"):]
+	start := strings.Index(rest, "<string>")
+	if start < 0 {
+		return ""
+	}
+	rest = rest[start+len("<string>"):]
+	end := strings.Index(rest, "</string>")
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(rest[:end]), "v"), "V")
+}
+
 // ApplyAndRelaunch atomically swaps the installed .app (or binary) and schedules
 // a clean PID-wait relaunch of the updated version.
 func (u *PreparedUpdate) ApplyAndRelaunch(_ []string) error {
@@ -155,11 +183,20 @@ func (u *PreparedUpdate) ApplyAndRelaunch(_ []string) error {
 			}
 		} else {
 			if err := swapDirAtomic(u.newApp, u.targetPath); err != nil {
-				return err
+				// macOS App Management may block direct writes despite POSIX write probe; escalate cleanly.
+				if adminErr := applyBundleWithAdmin(u.newApp, u.targetPath, u.stageDir); adminErr != nil {
+					return fmt.Errorf("直接替换失败 (%v)；%v", err, adminErr)
+				}
+			} else {
+				now := time.Now()
+				_ = os.Chtimes(u.targetPath, now, now)
+				_ = os.RemoveAll(u.stageDir)
 			}
-			now := time.Now()
-			_ = os.Chtimes(u.targetPath, now, now)
-			_ = os.RemoveAll(u.stageDir)
+		}
+		if u.expectedVersion != "" {
+			if diskVer := readBundleShortVersionFromDisk(u.targetPath); diskVer != "" && CompareVersions(diskVer, u.expectedVersion) != 0 {
+				return fmt.Errorf("磁盘应用版本校验未通过（期望 v%s，实际 v%s），已保留当前进程", u.expectedVersion, diskVer)
+			}
 		}
 		return exec.Command("/bin/sh", "-c", relaunchShellCmd(true), "_", strconv.Itoa(os.Getpid()), u.targetPath).Start()
 	}

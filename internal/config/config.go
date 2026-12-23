@@ -700,27 +700,38 @@ func ClampWindowBounds(b WindowBounds, screens []ScreenRect, minW, minH int) Win
 	return b
 }
 
-// Save writes the config atomically to both SharedDir (when accessible) and UserDir so
-// the SYSTEM daemon and user UI stay synchronized.
+// sharedConfigCopy returns a copy stripped of outbound peer credentials so
+// machine-wide SharedDir config.json never exposes saved remote passwords.
+func (c *Config) sharedConfigCopy() Config {
+	cp := *c
+	cp.LastHost = ""
+	cp.LastPassword = ""
+	cp.SavedPeers = nil
+	return cp
+}
+
+// Save writes the config atomically to both SharedDir (sanitized, when accessible)
+// and UserDir (with full peer history under per-user permissions).
 func (c *Config) Save() error {
 	configSaveMu.Lock()
 	defer configSaveMu.Unlock()
-	b, _ := json.MarshalIndent(c, "", "  ")
-	writeAtomic := func(p string, perm os.FileMode) error {
+	writeAtomic := func(p string, data []byte, perm os.FileMode) error {
 		tmp := p + ".tmp"
-		if err := os.WriteFile(tmp, b, perm); err == nil {
+		if err := os.WriteFile(tmp, data, perm); err == nil {
 			if err := os.Rename(tmp, p); err == nil {
 				return nil
 			}
 			_ = os.Remove(tmp)
 		}
-		return os.WriteFile(p, b, perm)
+		return os.WriteFile(p, data, perm)
 	}
 	var firstErr error
 	if runtime.GOOS == "windows" {
 		sp := filepath.Join(SharedDir(), "config.json")
-		if err := os.MkdirAll(filepath.Dir(sp), 0o777); err == nil {
-			if err := writeAtomic(sp, 0o666); err == nil {
+		shared := c.sharedConfigCopy()
+		sb, _ := json.MarshalIndent(&shared, "", "  ")
+		if err := os.MkdirAll(filepath.Dir(sp), 0o755); err == nil {
+			if err := writeAtomic(sp, sb, 0o600); err == nil {
 				c.path = sp
 			} else {
 				firstErr = err
@@ -729,8 +740,13 @@ func (c *Config) Save() error {
 	}
 	up := filepath.Join(UserDir(), "config.json")
 	if !isSystemProfile(up) {
-		if err := os.MkdirAll(filepath.Dir(up), 0o755); err == nil {
-			if err := writeAtomic(up, 0o600); err == nil {
+		b, _ := json.MarshalIndent(c, "", "  ")
+		dirPerm := os.FileMode(0o700)
+		if runtime.GOOS == "windows" {
+			dirPerm = 0o755
+		}
+		if err := os.MkdirAll(filepath.Dir(up), dirPerm); err == nil {
+			if err := writeAtomic(up, b, 0o600); err == nil {
 				return nil
 			} else if firstErr == nil {
 				firstErr = err

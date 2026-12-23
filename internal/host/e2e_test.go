@@ -940,3 +940,45 @@ func TestE2EVideoSettingsModeAndFPS(t *testing.T) {
 		return len(rates) >= 1 && rates[len(rates)-1].fps == 30 && rates[len(rates)-1].br == host.CalcBitrate(1920, 1080, 30, proto.ModeSmooth)
 	})
 }
+
+func TestAuthBruteForceRateLimit(t *testing.T) {
+	srv := &host.Server{
+		Password: "correct-password",
+		Name:     "rl-host",
+		InboxDir: t.TempDir(),
+		TempDir:  t.TempDir(),
+		Screen:   &fakeScreen{w: 64, h: 64, pix: make([]byte, 64*64*4)},
+		Input:    &fakeInput{},
+		Clip:     newFakeClip(),
+	}
+	ln := newMemListener()
+	if err := srv.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	for i := 0; i < 5; i++ {
+		_, err := viewer.Connect(viewer.Options{
+			Addr:     ln.Addr().String(),
+			Password: "wrong-password",
+			TempDir:  t.TempDir(),
+		}, viewer.Callbacks{})
+		if err == nil {
+			t.Fatalf("attempt %d unexpectedly succeeded", i+1)
+		}
+	}
+
+	// 6th attempt from same IP should be rejected immediately while locked out, even with right password.
+	start := time.Now()
+	_, err := viewer.Connect(viewer.Options{
+		Addr:     ln.Addr().String(),
+		Password: "correct-password",
+		TempDir:  t.TempDir(),
+	}, viewer.Callbacks{})
+	if err == nil {
+		t.Fatal("expected locked-out IP to be rejected")
+	}
+	if time.Since(start) >= 900*time.Millisecond {
+		t.Fatalf("expected immediate lockout rejection, took %v", time.Since(start))
+	}
+}

@@ -36,6 +36,7 @@ var (
 	releaseDLBaseURL      = "https://github.com/" + config.GitHubRepo + "/releases/download"
 	expandedAssetsBaseURL = "https://github.com/" + config.GitHubRepo + "/releases/expanded_assets"
 	apiRateLimitUntil     atomic.Int64
+	allowTestHTTPURLs     bool
 )
 
 // ReleaseAsset describes a binary installer attached to a GitHub Release.
@@ -89,6 +90,33 @@ func SafeHTTPURL(raw string) bool {
 		return false
 	}
 	return (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+// SafeDownloadURL reports whether raw is an HTTPS URL hosted on official GitHub domains.
+// Package tests may enable allowTestHTTPURLs to exercise local httptest servers.
+func SafeDownloadURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || u.Host == "" {
+		return false
+	}
+	if allowTestHTTPURLs && (u.Scheme == "http" || u.Scheme == "https") {
+		h := strings.ToLower(u.Hostname())
+		if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+			return true
+		}
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	switch host {
+	case "github.com":
+		return strings.HasPrefix(strings.ToLower(u.Path), "/"+strings.ToLower(config.GitHubRepo)+"/")
+	case "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return true
+	default:
+		return false
+	}
 }
 
 type semver struct {
@@ -336,7 +364,7 @@ func FetchExpectedSHA256(ctx context.Context, checksumsURL, assetName string) (s
 	if checksumsURL == "" || assetName == "" {
 		return "", nil
 	}
-	if !SafeHTTPURL(checksumsURL) {
+	if !SafeDownloadURL(checksumsURL) {
 		return "", fmt.Errorf("无效校验文件地址")
 	}
 	subCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -377,7 +405,7 @@ func FetchExpectedSHA256(ctx context.Context, checksumsURL, assetName string) (s
 // DownloadFile downloads downloadURL to dstPath with live byte progress and
 // optional SHA-256 verification. Incomplete or mismatched files are removed.
 func DownloadFile(ctx context.Context, downloadURL, dstPath, expectedSHA256 string, onProgress func(downloaded, total int64)) error {
-	if !SafeHTTPURL(downloadURL) {
+	if !SafeDownloadURL(downloadURL) {
 		return fmt.Errorf("无效的更新下载地址")
 	}
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
