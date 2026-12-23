@@ -16,10 +16,23 @@ rm -f dist/landesk.exe
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w -X landesk/internal/config.AppVersion=${VERSION}" -o dist/WhiteDesk.exe .
 echo "built dist/WhiteDesk.exe"
 
-# 2. macOS Universal (.app bundle + .dmg + .zip for Apple Silicon arm64 + Intel x86_64)
+# 2. macOS Universal (.dmg + .zip staged in temp dir so LaunchServices/Spotlight never index dist/WhiteDesk.app)
 if [ "$(uname -s)" = "Darwin" ]; then
-    APP="dist/WhiteDesk.app"
-    rm -rf "$APP" dist/WhiteDesk-macOS.zip dist/WhiteDesk-macOS-Universal.zip dist/WhiteDesk-macOS-Universal.dmg
+    LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    STAGE=$(mktemp -d)
+    APP="$STAGE/WhiteDesk.app"
+    DMG_STAGE="$STAGE/dmg"
+    cleanup_stage() {
+        "$LSREG" -u "$APP" >/dev/null 2>&1 || true
+        "$LSREG" -u "$DMG_STAGE/WhiteDesk.app" >/dev/null 2>&1 || true
+        rm -rf "$STAGE"
+    }
+    trap cleanup_stage EXIT
+
+    if [ -d dist/WhiteDesk.app ]; then
+        "$LSREG" -u "$PWD/dist/WhiteDesk.app" >/dev/null 2>&1 || true
+    fi
+    rm -rf dist/WhiteDesk.app dist/WhiteDesk-macOS.zip dist/WhiteDesk-macOS-Universal.zip dist/WhiteDesk-macOS-Universal.dmg
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
     MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
@@ -82,11 +95,15 @@ PLIST
         codesign --force --deep --identifier com.whitedesk.app --sign - "$APP" >/dev/null 2>&1 || true
     fi
     touch "$APP"
+    codesign --verify --deep --strict "$APP"
+    ARCHS=$(lipo -info "$APP/Contents/MacOS/WhiteDesk")
+    echo "$ARCHS"
+    echo "$ARCHS" | grep -q "x86_64"
+    echo "$ARCHS" | grep -q "arm64"
 
     ditto -c -k --sequesterRsrc --keepParent "$APP" dist/WhiteDesk-macOS-Universal.zip
 
-    DMG_STAGE=$(mktemp -d)
-    trap 'rm -rf "$DMG_STAGE"' EXIT
+    mkdir -p "$DMG_STAGE"
     cp -R "$APP" "$DMG_STAGE/"
     ln -s /Applications "$DMG_STAGE/Applications"
 
@@ -103,7 +120,5 @@ PLIST
         sleep 2
     done
 
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" >/dev/null 2>&1 || true
-
-    echo "built dist/WhiteDesk.app, dist/WhiteDesk-macOS-Universal.dmg and dist/WhiteDesk-macOS-Universal.zip (Universal arm64+x86_64)"
+    echo "built dist/WhiteDesk-macOS-Universal.dmg and dist/WhiteDesk-macOS-Universal.zip (Universal arm64+x86_64)"
 fi

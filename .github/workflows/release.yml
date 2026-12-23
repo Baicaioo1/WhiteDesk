@@ -129,11 +129,8 @@ jobs:
             VER="${INPUT_VER#v}"
           fi
           VERSION="$VER" sh ./build.sh
-          codesign --verify --deep --strict dist/WhiteDesk.app
-          ARCHS=$(lipo -info dist/WhiteDesk.app/Contents/MacOS/WhiteDesk)
-          echo "$ARCHS"
-          echo "$ARCHS" | grep -q "x86_64"
-          echo "$ARCHS" | grep -q "arm64"
+          test -s dist/WhiteDesk-macOS-Universal.dmg
+          test -s dist/WhiteDesk-macOS-Universal.zip
           ls -lh dist/
 
       - name: Upload macOS artifacts
