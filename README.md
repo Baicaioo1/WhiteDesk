@@ -44,10 +44,11 @@
 <br />
 
 <!-- AUTO:WHATS_NEW -->
-## ✨ `v1.2.5` 最新更新（2026-12-21）
+## ✨ `v1.2.6` 最新更新（2026-12-24）
 
-- **紧急修复 Windows 控 Windows 连接空白画面与未响应**：修复 `v1.2.4` 中 `viewerWin.paint` 在持有 `WithFrame` 锁期间调用 `paintTopBar` -> `barSummary()` -> `Info()` 导致的同线程自死锁，首帧渲染前即彻底卡死的问题。
-- **Windows 顶栏与高分屏细节完善**：`1:1` 预设改按物理像素精确计算（适配 `PER_MONITOR_AWARE_V2` 高分屏）；补全顶栏普通区域箭头光标与 `设置 ▾` 按钮手型光标；避免未变更窗口几何信息时重复写入 `config.json`；关闭窗口时释放顶栏字体 GDI 句柄；`AllMonitorWorkRects` 增加互斥锁保护。
+- **修复 macOS 更新或重启后出现两个 WhiteDesk 的问题**：修复更新替换与权限重启时提前释放单实例文件锁（`whitedesk.lock`）、以及重启脚本使用 `open -n` 强制拉起新实例导致的双开与双 Dock 图标问题。
+- **可靠退出与 LaunchServices 刷新**：重启前新增 2.5 秒兜底退出定时器，重启脚本等待旧进程退出（超时依次 `TERM`/`KILL`）并执行 `lsregister -f` 刷新 `.app` 缓存后改用 `open "$2"` 单实例拉起；移除 `onQuitClicked:` 重复调用 `goLauncherOnQuitApp()`。
+- **构建产物防污染系统启动库**：`build.sh` 打包完成后自动注销 `dist/WhiteDesk.app` 在 LaunchServices 中的注册记录，避免开发目录构建包干扰正式安装的 `/Applications/WhiteDesk.app`。
 
 <sub>完整历史见 [CHANGELOG.md](CHANGELOG.md) · 安装包均在发布时自动同步本页</sub>
 <!-- /AUTO:WHATS_NEW -->

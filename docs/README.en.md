@@ -44,10 +44,11 @@
 <br />
 
 <!-- AUTO:WHATS_NEW -->
-## ✨ What's New in `v1.2.5` (2026-12-21)
+## ✨ What's New in `v1.2.6` (2026-12-24)
 
-- **Hotfix for Windows blank-screen hang on connect**: Fixed a self-deadlock introduced in `v1.2.4` where `viewerWin.paint` called `paintTopBar` -> `barSummary()` -> `Info()` while holding `WithFrame`'s `fbMu` mutex, freezing the Windows viewer UI thread before the first frame rendered.
-- **Windows top-bar & High-DPI polish**: Use exact physical pixels (`scale=1.0`) for `1:1` presets under `PER_MONITOR_AWARE_V2`, show standard arrow cursor across the non-button top bar, skip redundant `config.json` writes when window bounds are unchanged, release top-bar GDI font handles on `WM_DESTROY`, and guard `AllMonitorWorkRects` with a `sync.Mutex`.
+- **Fix duplicate WhiteDesk instances after macOS update or relaunch**: Stopped releasing the single-instance lock (`whitedesk.lock`) before process exit and replaced `open -n` with plain `open` so relaunching after an in-app update or permission reset no longer spawns two processes or duplicate Dock icons.
+- **Deterministic exit & LaunchServices refresh**: Added a 2.5s watchdog exit on relaunch, escalated PID wait (`TERM`/`KILL` fallback) plus `lsregister -f` cache refresh before reopening the swapped `.app`, and removed the duplicate `goLauncherOnQuitApp()` call in `onQuitClicked:`.
+- **Clean build hygiene**: Unregisters `dist/WhiteDesk.app` via `lsregister -u` at the end of `build.sh` so local build artifacts do not pollute macOS LaunchServices.
 
 <sub>Full history in [CHANGELOG.md](../CHANGELOG.md) · Release versions and file sizes auto-sync on every publish</sub>
 <!-- /AUTO:WHATS_NEW -->

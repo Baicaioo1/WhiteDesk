@@ -1263,13 +1263,18 @@ func (a *appState) markPermissionsGranted() {
 	a.syncTrayAndRedraw()
 }
 
+func quitForRelaunch() {
+	// Fallback exit ensures the OS releases whitedesk.lock even if AppKit termination stalls.
+	time.AfterFunc(2500*time.Millisecond, func() { os.Exit(0) })
+	C.wd_ui_quit()
+}
+
 func (a *appState) relaunchApp() {
-	a.releaseLock()
 	if err := mac.SpawnRelaunch(); err != nil {
 		a.alert(AppName, "自动重启失败："+err.Error()+"\n\n请手动退出 WhiteDesk 后重新打开。", true)
 		return
 	}
-	C.wd_ui_quit()
+	quitForRelaunch()
 }
 
 func (a *appState) requestMissingPerm(forceReset bool) {
@@ -1629,8 +1634,7 @@ func (a *appState) performInAppUpdate(info *updater.ReleaseInfo) {
 
 	closeProg()
 	a.logf("✓ 已更新到 v%s，正在自动重启…", info.Version)
-	a.releaseLock()
-	C.wd_ui_quit()
+	quitForRelaunch()
 }
 
 //export goLauncherCancelUpdate
@@ -2088,7 +2092,6 @@ func goLauncherOnWindowMoved(x, y C.int) {
 func goLauncherOnQuitApp() {
 	closeAllMacViewers()
 	if gApp != nil {
-		gApp.releaseLock()
 		gApp.mu.Lock()
 		srv := gApp.srv
 		clip := gApp.clip

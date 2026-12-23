@@ -588,7 +588,6 @@ static void wd_style_borderless_field(NSTextField *tf, NSFont *font, NSString *p
 
 - (void)onQuitClicked:(id)sender {
     self.quitting = YES;
-    goLauncherOnQuitApp();
     [NSApp terminate:nil];
 }
 

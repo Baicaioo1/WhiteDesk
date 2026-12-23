@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -65,5 +66,27 @@ func TestSwapDirAtomicSuccessAndRollback(t *testing.T) {
 	afterRB, err := os.ReadFile(filepath.Join(target, "Contents", "ver.txt"))
 	if err != nil || string(afterRB) != "1.2.2" {
 		t.Fatalf("rollback failed: got %q (%v), want 1.2.2", afterRB, err)
+	}
+}
+
+func TestRelaunchShellCmdNoDuplicateOpen(t *testing.T) {
+	bundleCmd := relaunchShellCmd(true)
+	for _, want := range []string{"kill -TERM", "kill -KILL", "lsregister -f", `open "$2"`} {
+		if !strings.Contains(bundleCmd, want) {
+			t.Fatalf("bundle relaunch command missing %q: %s", want, bundleCmd)
+		}
+	}
+	if strings.Contains(bundleCmd, "open -n") {
+		t.Fatalf("bundle relaunch command must not force duplicate instance with open -n: %s", bundleCmd)
+	}
+
+	binCmd := relaunchShellCmd(false)
+	for _, want := range []string{"kill -TERM", "kill -KILL", `"$2"`} {
+		if !strings.Contains(binCmd, want) {
+			t.Fatalf("binary relaunch command missing %q: %s", want, binCmd)
+		}
+	}
+	if strings.Contains(binCmd, "lsregister") || strings.Contains(binCmd, "open ") {
+		t.Fatalf("binary relaunch command should invoke binary directly without lsregister/open: %s", binCmd)
 	}
 }

@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="${VERSION:-1.2.5}"
+VERSION="${VERSION:-1.2.6}"
 
 if [ ! -f rsrc_windows_amd64.syso ] || [ ! -f assets/AppIcon.icns ] || [ ! -f assets/icon.png ] || [ scripts/gen_icon.py -nt rsrc_windows_amd64.syso ] || [ scripts/gen_icon.py -nt assets/AppIcon.icns ] || [ scripts/gen_icon.py -nt assets/icon.png ]; then
     python3 scripts/gen_icon.py
@@ -102,6 +102,8 @@ PLIST
         fi
         sleep 2
     done
+
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" >/dev/null 2>&1 || true
 
     echo "built dist/WhiteDesk.app, dist/WhiteDesk-macOS-Universal.dmg and dist/WhiteDesk-macOS-Universal.zip (Universal arm64+x86_64)"
 fi

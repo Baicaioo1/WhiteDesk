@@ -128,6 +128,20 @@ func Prepare(ctx context.Context, info *ReleaseInfo, onProgress ProgressFunc) (*
 	}, nil
 }
 
+const lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+// relaunchShellCmd waits for the old PID to exit (escalating to TERM/KILL),
+// refreshes LaunchServices for swapped bundles, and reopens without `open -n`.
+func relaunchShellCmd(isBundle bool) string {
+	wait := `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done; ` +
+		`if kill -0 "$1" 2>/dev/null; then kill -TERM "$1" 2>/dev/null || true; sleep 0.5; fi; ` +
+		`if kill -0 "$1" 2>/dev/null; then kill -KILL "$1" 2>/dev/null || true; sleep 0.2; fi; `
+	if isBundle {
+		return wait + lsregisterPath + ` -f "$2" >/dev/null 2>&1 || true; sleep 0.2; open "$2" >/dev/null 2>&1 &`
+	}
+	return wait + `sleep 0.2; "$2" >/dev/null 2>&1 &`
+}
+
 // ApplyAndRelaunch atomically swaps the installed .app (or binary) and schedules
 // a clean PID-wait relaunch of the updated version.
 func (u *PreparedUpdate) ApplyAndRelaunch(_ []string) error {
@@ -147,10 +161,7 @@ func (u *PreparedUpdate) ApplyAndRelaunch(_ []string) error {
 			_ = os.Chtimes(u.targetPath, now, now)
 			_ = os.RemoveAll(u.stageDir)
 		}
-		return exec.Command("/bin/sh", "-c",
-			`i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i+1)); done; open -n "$2" >/dev/null 2>&1 &`,
-			"_", strconv.Itoa(os.Getpid()), u.targetPath,
-		).Start()
+		return exec.Command("/bin/sh", "-c", relaunchShellCmd(true), "_", strconv.Itoa(os.Getpid()), u.targetPath).Start()
 	}
 
 	binSrc := filepath.Join(u.newApp, "Contents", "MacOS", "WhiteDesk")
@@ -158,10 +169,7 @@ func (u *PreparedUpdate) ApplyAndRelaunch(_ []string) error {
 		return err
 	}
 	_ = os.RemoveAll(u.stageDir)
-	return exec.Command("/bin/sh", "-c",
-		`i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i+1)); done; "$2" >/dev/null 2>&1 &`,
-		"_", strconv.Itoa(os.Getpid()), u.targetPath,
-	).Start()
+	return exec.Command("/bin/sh", "-c", relaunchShellCmd(false), "_", strconv.Itoa(os.Getpid()), u.targetPath).Start()
 }
 
 // Cleanup removes any temporary staging files left from a cancelled or failed update.

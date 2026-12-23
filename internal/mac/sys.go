@@ -109,10 +109,14 @@ func SpawnRelaunch() error {
 		exe = resolved
 	}
 	pid := strconv.Itoa(os.Getpid())
+	wait := `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done; ` +
+		`if kill -0 "$1" 2>/dev/null; then kill -TERM "$1" 2>/dev/null || true; sleep 0.5; fi; ` +
+		`if kill -0 "$1" 2>/dev/null; then kill -KILL "$1" 2>/dev/null || true; sleep 0.2; fi; `
 	if appDir, ok := enclosingAppBundle(exe); ok {
-		return exec.Command("/bin/sh", "-c", `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i+1)); done; open -n "$2" >/dev/null 2>&1 &`, "_", pid, appDir).Start()
+		cmd := wait + `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$2" >/dev/null 2>&1 || true; sleep 0.2; open "$2" >/dev/null 2>&1 &`
+		return exec.Command("/bin/sh", "-c", cmd, "_", pid, appDir).Start()
 	}
-	return exec.Command("/bin/sh", "-c", `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i+1)); done; "$2" >/dev/null 2>&1 &`, "_", pid, exe).Start()
+	return exec.Command("/bin/sh", "-c", wait+`sleep 0.2; "$2" >/dev/null 2>&1 &`, "_", pid, exe).Start()
 }
 
 func enclosingAppBundle(exePath string) (string, bool) {

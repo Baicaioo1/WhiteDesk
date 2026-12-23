@@ -2,6 +2,20 @@
 
 WhiteDesk 的版本变更记录。每次发布新版时，`scripts/sync_readme.py` 会自动读取本文件顶部最新条目，同步更新中英文 README 的「最新更新 / What's New」卡片以及 GitHub Release 发布说明。
 
+## [v1.2.6] - 2026-12-24
+
+### 中文更新摘要
+- **修复 macOS 更新或重启后出现两个 WhiteDesk 的问题**：修复更新替换与权限重启时提前释放单实例文件锁（`whitedesk.lock`）、以及重启脚本使用 `open -n` 强制拉起新实例导致的双开与双 Dock 图标问题。
+- **可靠退出与 LaunchServices 刷新**：重启前新增 2.5 秒兜底退出定时器，重启脚本等待旧进程退出（超时依次 `TERM`/`KILL`）并执行 `lsregister -f` 刷新 `.app` 缓存后改用 `open "$2"` 单实例拉起；移除 `onQuitClicked:` 重复调用 `goLauncherOnQuitApp()`。
+- **构建产物防污染系统启动库**：`build.sh` 打包完成后自动注销 `dist/WhiteDesk.app` 在 LaunchServices 中的注册记录，避免开发目录构建包干扰正式安装的 `/Applications/WhiteDesk.app`。
+
+### Highlights (EN)
+- **Fix duplicate WhiteDesk instances after macOS update or relaunch**: Stopped releasing the single-instance lock (`whitedesk.lock`) before process exit and replaced `open -n` with plain `open` so relaunching after an in-app update or permission reset no longer spawns two processes or duplicate Dock icons.
+- **Deterministic exit & LaunchServices refresh**: Added a 2.5s watchdog exit on relaunch, escalated PID wait (`TERM`/`KILL` fallback) plus `lsregister -f` cache refresh before reopening the swapped `.app`, and removed the duplicate `goLauncherOnQuitApp()` call in `onQuitClicked:`.
+- **Clean build hygiene**: Unregisters `dist/WhiteDesk.app` via `lsregister -u` at the end of `build.sh` so local build artifacts do not pollute macOS LaunchServices.
+
+---
+
 ## [v1.2.5] - 2026-12-21
 
 ### 中文更新摘要
