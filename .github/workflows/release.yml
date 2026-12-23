@@ -12,6 +12,11 @@ on:
         description: 'Optional release version without v prefix (e.g. 1.1.0)'
         required: false
         default: ''
+      build_macos:
+        description: 'Also attempt GitHub macOS runner build (local Mac uploads macOS assets directly)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -101,9 +106,9 @@ jobs:
             dist/WhiteDesk-Windows-x64-Portable.exe
 
   build-macos:
-    name: Build macOS Universal (DMG + ZIP)
+    name: Build macOS Universal (DMG + ZIP, optional)
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos == true
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -146,7 +151,10 @@ jobs:
     permissions:
       contents: write
     needs: [build-windows, build-macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      always() &&
+      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')) &&
+      (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -158,16 +166,42 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256 checksums
+      - name: Resolve tag & merge SHA256 checksums
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cd release-assets
-          sha256sum WhiteDesk-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          RAW="${{ github.event.inputs.version || github.ref_name }}"
+          TAG="v${RAW#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          TMP_SUMS="$(mktemp -d)"
+          gh release download "$TAG" -p SHA256SUMS.txt -D "$TMP_SUMS" >/dev/null 2>&1 || true
+          (cd release-assets && sha256sum WhiteDesk-* > "$TMP_SUMS/new.txt")
+          python3 - "$TMP_SUMS/SHA256SUMS.txt" "$TMP_SUMS/new.txt" "release-assets/SHA256SUMS.txt" << 'PYEOF'
+          import pathlib, sys
+          entries = {}
+          for p in sys.argv[1:3]:
+              fp = pathlib.Path(p)
+              if not fp.is_file():
+                  continue
+              for raw in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                  parts = raw.strip().split(None, 1)
+                  if len(parts) == 2 and len(parts[0]) == 64:
+                      name = parts[1].lstrip("*").strip()
+                      if name and name != "SHA256SUMS.txt":
+                          entries[name] = parts[0].lower()
+          pathlib.Path(sys.argv[3]).write_text(
+              "\n".join(f"{entries[k]}  {k}" for k in sorted(entries)) + "\n",
+              encoding="utf-8",
+          )
+          PYEOF
+          rm -rf "$TMP_SUMS"
+          cat release-assets/SHA256SUMS.txt
 
       - name: Publish Release via GitHub CLI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           if ! python3 scripts/sync_readme.py --release-notes "$TAG" > release-notes.md || [ ! -s release-notes.md ]; then
             printf '## WhiteDesk %s\n\n' "$TAG" > release-notes.md
