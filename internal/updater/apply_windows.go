@@ -47,15 +47,15 @@ func Prepare(ctx context.Context, info *ReleaseInfo, onProgress ProgressFunc) (*
 	dlURL := info.DownloadURL
 	assetName := info.AssetName
 	isSetup := false
-	if !writable && SafeHTTPURL(info.SetupURL) {
+	if !writable && SafeDownloadURL(info.SetupURL) {
 		dlURL = info.SetupURL
 		assetName = info.SetupAssetName
 		isSetup = true
 	} else if strings.HasSuffix(strings.ToLower(assetName), "setup.exe") {
 		isSetup = true
 	}
-	if !SafeHTTPURL(dlURL) || !strings.HasSuffix(strings.ToLower(assetName), ".exe") {
-		return nil, fmt.Errorf("当前 Release 未附带可自动安装的 Windows 程序包")
+	if !SafeDownloadURL(dlURL) || !strings.HasSuffix(strings.ToLower(assetName), ".exe") {
+		return nil, fmt.Errorf("当前 Release 未附带可信的 Windows 程序包")
 	}
 
 	stageDir, err := os.MkdirTemp("", "whitedesk-update-*")
@@ -69,13 +69,16 @@ func Prepare(ctx context.Context, info *ReleaseInfo, onProgress ProgressFunc) (*
 		}
 	}()
 
-	var expectedSHA string
-	if info.ChecksumsURL != "" && assetName != "" {
-		reportProgress(onProgress, "正在获取更新校验信息…", -1)
-		expectedSHA, err = FetchExpectedSHA256(ctx, info.ChecksumsURL, assetName)
-		if err != nil {
-			return nil, err
+	if info.ChecksumsURL == "" || assetName == "" {
+		return nil, fmt.Errorf("未找到官方 SHA256SUMS.txt 校验清单，已中止自动更新")
+	}
+	reportProgress(onProgress, "正在获取更新校验信息…", -1)
+	expectedSHA, err := FetchExpectedSHA256(ctx, info.ChecksumsURL, assetName)
+	if err != nil || expectedSHA == "" {
+		if err == nil {
+			err = fmt.Errorf("校验清单未包含 %s", assetName)
 		}
+		return nil, err
 	}
 
 	stagedName := "WhiteDesk-update.exe"
@@ -157,7 +160,14 @@ func (u *PreparedUpdate) ApplyAndRelaunch(extraArgs []string) error {
 			argsStr += ` "` + a + `"`
 		}
 	}
-	batPath := filepath.Join(os.TempDir(), "whitedesk-relaunch-"+pid+".cmd")
+	batFile, err := os.CreateTemp("", "whitedesk-relaunch-*.cmd")
+	if err != nil {
+		// Fall back to direct spawn if batch creation fails.
+		cmd := exec.Command(u.targetPath, extraArgs...)
+		cmd.Dir = dir
+		return cmd.Start()
+	}
+	batPath := batFile.Name()
 	bat := fmt.Sprintf("@echo off\r\n"+
 		"for /L %%%%i in (1,1,60) do (\r\n"+
 		"  tasklist /FO CSV /NH /FI \"PID eq %s\" 2>nul | findstr /C:\",\\\"%s\\\",\" >nul || goto run\r\n"+
@@ -171,12 +181,14 @@ func (u *PreparedUpdate) ApplyAndRelaunch(extraArgs []string) error {
 		"del /f /q \"%%~f0\" >nul 2>&1\r\n",
 		pid, pid, u.targetPath, argsStr, backup, u.stageDir,
 	)
-	if err := os.WriteFile(batPath, []byte(bat), 0o644); err != nil {
-		// Fall back to direct spawn if batch creation fails.
+	if _, err := batFile.WriteString(bat); err != nil {
+		_ = batFile.Close()
+		_ = os.Remove(batPath)
 		cmd := exec.Command(u.targetPath, extraArgs...)
 		cmd.Dir = dir
 		return cmd.Start()
 	}
+	_ = batFile.Close()
 
 	cmd := exec.Command("cmd.exe", "/C", batPath)
 	cmd.Dir = dir

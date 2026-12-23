@@ -137,3 +137,28 @@ func TestWindowMemoryAndPresets(t *testing.T) {
 		t.Fatalf("round-trip lost window config: %+v", rt)
 	}
 }
+
+func TestSharedConfigCopyStripsPeerSecrets(t *testing.T) {
+	cfg := Config{
+		DeviceID:     "dev-host",
+		Password:     "host-pass",
+		Port:         7890,
+		HostEnabled:  true,
+		LastHost:     "192.168.1.10:7890",
+		LastPassword: "remote-secret-password",
+		SavedPeers: []SavedPeer{
+			{DeviceID: "peer-1", Addr: "192.168.1.10:7890", Password: "remote-secret-password"},
+		},
+	}
+	shared := cfg.sharedConfigCopy()
+	if shared.LastHost != "" || shared.LastPassword != "" || len(shared.SavedPeers) != 0 {
+		t.Fatalf("sharedConfigCopy leaked peer credentials: %+v", shared)
+	}
+	if shared.Password != "host-pass" || shared.DeviceID != "dev-host" || !shared.HostEnabled {
+		t.Fatalf("sharedConfigCopy dropped host settings: %+v", shared)
+	}
+	// Original struct must remain intact for UserDir persistence.
+	if cfg.LastPassword != "remote-secret-password" || len(cfg.SavedPeers) != 1 {
+		t.Fatalf("sharedConfigCopy mutated source config: %+v", cfg)
+	}
+}

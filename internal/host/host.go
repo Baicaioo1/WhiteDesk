@@ -61,6 +61,22 @@ type Server struct {
 	lastSent     string
 	clipSetCh    chan clipSetReq
 	closed       chan struct{}
+	authSem      chan struct{}
+	authMu       sync.Mutex
+	authFails    map[string]*authFailState
+}
+
+const (
+	maxConcurrentHandshakes = 16
+	authFailWindow          = 5 * time.Minute
+	authFailMax             = 5
+	authLockDuration        = 30 * time.Second
+)
+
+type authFailState struct {
+	count       int
+	windowStart time.Time
+	lockedUntil time.Time
 }
 
 type hostIncoming struct {
@@ -238,6 +254,8 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.outTransfers = map[string]*hostOutgoing{}
 	s.clipSetCh = make(chan clipSetReq, 16)
 	s.closed = make(chan struct{})
+	s.authSem = make(chan struct{}, maxConcurrentHandshakes)
+	s.authFails = map[string]*authFailState{}
 	if s.WakeDisplay != nil {
 		s.WakeDisplay()
 	}
@@ -293,6 +311,49 @@ func (s *Server) Close() {
 	}
 }
 
+func (s *Server) allowAuthAttempt(ip string, now time.Time) bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	st, ok := s.authFails[ip]
+	if !ok {
+		return true
+	}
+	if now.Before(st.lockedUntil) {
+		return false
+	}
+	if now.Sub(st.windowStart) > authFailWindow {
+		delete(s.authFails, ip)
+	}
+	return true
+}
+
+func (s *Server) recordAuthFailure(ip string, now time.Time) bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.authFails == nil {
+		s.authFails = map[string]*authFailState{}
+	}
+	st, ok := s.authFails[ip]
+	if !ok || now.Sub(st.windowStart) > authFailWindow {
+		st = &authFailState{windowStart: now}
+		s.authFails[ip] = st
+	}
+	st.count++
+	if st.count >= authFailMax {
+		st.lockedUntil = now.Add(authLockDuration)
+		st.count = 0
+		st.windowStart = now
+		return true
+	}
+	return false
+}
+
+func (s *Server) clearAuthFailure(ip string) {
+	s.authMu.Lock()
+	delete(s.authFails, ip)
+	s.authMu.Unlock()
+}
+
 func (s *Server) acceptLoop() {
 	defer s.recoverSession("acceptLoop")
 	for {
@@ -300,16 +361,42 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
-		go func() {
+		remoteIP := hostOnly(raw.RemoteAddr())
+		if !s.allowAuthAttempt(remoteIP, time.Now()) {
+			raw.Close()
+			continue
+		}
+		select {
+		case s.authSem <- struct{}{}:
+		default:
+			raw.Close()
+			continue
+		}
+		go func(ip string) {
 			defer s.recoverSession("conn")
+			released := false
+			release := func() {
+				if !released {
+					released = true
+					<-s.authSem
+				}
+			}
+			defer release()
 			c, ch, err := proto.Accept(raw, s.tlsCfg, s.getPassword())
 			if err != nil {
 				if errors.Is(err, proto.ErrBadPassword) {
-					s.logf("%s 尝试连接，但密码错误", raw.RemoteAddr())
+					locked := s.recordAuthFailure(ip, time.Now())
+					if locked {
+						s.logf("%s 密码连续错误已触发临时锁定 (%s)", ip, authLockDuration)
+					} else {
+						s.logf("%s 尝试连接，但密码错误", raw.RemoteAddr())
+					}
 				}
 				raw.Close()
 				return
 			}
+			s.clearAuthFailure(ip)
+			release()
 			defer c.Close()
 			done := make(chan struct{})
 			defer close(done)
@@ -328,7 +415,7 @@ func (s *Server) acceptLoop() {
 			case proto.ChanFile:
 				s.handleFile(c)
 			}
-		}()
+		}(remoteIP)
 	}
 }
 
@@ -930,6 +1017,14 @@ func (s *Server) transferReaper() {
 				}
 			}
 			s.mu.Unlock()
+			s.authMu.Lock()
+			now := time.Now()
+			for ip, st := range s.authFails {
+				if now.After(st.lockedUntil) && now.Sub(st.windowStart) > authFailWindow {
+					delete(s.authFails, ip)
+				}
+			}
+			s.authMu.Unlock()
 			for _, tr := range expired {
 				if tr.mu.TryLock() {
 					tr.done = true

@@ -46,11 +46,17 @@ func exePath() string {
 	return p
 }
 
-// serviceExePath returns the canonical machine-wide path (%ProgramData%\LanDesk\landesk.exe)
+// serviceBinDir returns the admin-only writable directory (%ProgramData%\WhiteDesk\bin)
+// housing the LocalSystem service binary to prevent unprivileged binary replacement (LPE).
+func serviceBinDir() string {
+	return filepath.Join(config.SharedDir(), "bin")
+}
+
+// serviceExePath returns the canonical machine-wide path (%ProgramData%\WhiteDesk\bin\WhiteDesk.exe)
 // so boot-time LocalSystem autostart works even before user profile unlock or if the
 // user moves/deletes the downloaded binary from Desktop/Downloads.
 func serviceExePath() string {
-	return filepath.Join(config.SharedDir(), "WhiteDesk.exe")
+	return filepath.Join(serviceBinDir(), "WhiteDesk.exe")
 }
 
 // userInstalledExePath returns a stable per-user binary location for non-admin fallback.
@@ -96,18 +102,33 @@ func copyBinarySafe(src, dst string) error {
 }
 
 // grantSharedDirAccess grants BUILTIN\Users (*S-1-5-32-545, locale-independent SID)
-// modify rights on %ProgramData%\LanDesk so the user tray UI and NT AUTHORITY\SYSTEM
-// service seamlessly share config.json and daemon_state.json without UAC prompts.
+// modify rights on %ProgramData%\WhiteDesk root files (NOT recursively into bin\)
+// so the user tray UI and NT AUTHORITY\SYSTEM service share host settings and daemon_state.json.
 func grantSharedDirAccess() {
 	sd := config.SharedDir()
-	os.MkdirAll(sd, 0o777)
-	runHidden("icacls", sd, "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/C", "/Q")
+	os.MkdirAll(sd, 0o755)
+	runHidden("icacls", sd, "/grant", "*S-1-5-32-545:M", "/C", "/Q")
+	if _, err := os.Stat(serviceBinDir()); err == nil {
+		hardenServiceBinDir()
+	}
+}
+
+// hardenServiceBinDir restricts %ProgramData%\WhiteDesk\bin so only SYSTEM and Administrators
+// can modify the service executable while standard users have read/execute access only.
+func hardenServiceBinDir() {
+	bd := serviceBinDir()
+	os.MkdirAll(bd, 0o755)
+	runHidden("icacls", bd, "/inheritance:r", "/grant:r",
+		"*S-1-5-18:(OI)(CI)F",
+		"*S-1-5-32-544:(OI)(CI)F",
+		"*S-1-5-32-545:(OI)(CI)RX",
+		"/T", "/C", "/Q")
 }
 
 // installSystemServiceAndAutostart performs elevated installation:
-//  1. Stages landesk.exe into %ProgramData%\LanDesk\landesk.exe
-//  2. Persists shared config.json (HostEnabled=true)
-//  3. Registers & starts LanDeskSvc (LocalSystem auto-start at boot, crash auto-restart)
+//  1. Stages WhiteDesk.exe into admin-only %ProgramData%\WhiteDesk\bin\WhiteDesk.exe
+//  2. Persists sanitized shared config.json (HostEnabled=true)
+//  3. Registers & starts WhiteDeskSvc (LocalSystem auto-start at boot, crash auto-restart)
 //  4. Registers HKLM & HKCU Run `--tray` so the status-bar tray icon launches on logon
 //  5. Configures Windows Firewall rules
 func installSystemServiceAndAutostart(cfg *config.Config) error {
@@ -119,6 +140,7 @@ func installSystemServiceAndAutostart(cfg *config.Config) error {
 		return fmt.Errorf("无法定位当前程序路径")
 	}
 	grantSharedDirAccess()
+	hardenServiceBinDir()
 	cfg.HostEnabled = true
 	cfg.Save()
 
@@ -133,6 +155,14 @@ func installSystemServiceAndAutostart(cfg *config.Config) error {
 	if err := copyBinarySafe(src, dst); err != nil {
 		log.Printf("copyBinarySafe(%s -> %s): %v (using src)", src, dst, err)
 		dst = src
+	} else {
+		hardenServiceBinDir()
+		// Clean up legacy binary previously placed in the writable SharedDir root.
+		legacyBin := filepath.Join(config.SharedDir(), "WhiteDesk.exe")
+		if !strings.EqualFold(filepath.Clean(legacyBin), filepath.Clean(dst)) {
+			_ = os.Remove(legacyBin)
+			_ = os.Remove(legacyBin + ".old")
+		}
 	}
 
 	ensureFirewallFor(src)

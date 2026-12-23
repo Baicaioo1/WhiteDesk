@@ -118,6 +118,7 @@ func TestParseSHA256Sums(t *testing.T) {
 }
 
 func TestDownloadFileChecksumAndCancel(t *testing.T) {
+	saveUpdaterEndpoints(t)
 	payload := bytes.Repeat([]byte("WhiteDeskSelfUpdatePayload!"), 4096)
 	sum := sha256.Sum256(payload)
 	wantHex := hex.EncodeToString(sum[:])
@@ -223,6 +224,8 @@ func saveUpdaterEndpoints(t *testing.T) {
 	origAtom := releasesAtomURL
 	origDL := releaseDLBaseURL
 	origExp := expandedAssetsBaseURL
+	origAllowHTTP := allowTestHTTPURLs
+	allowTestHTTPURLs = true
 	apiRateLimitUntil.Store(0)
 	t.Cleanup(func() {
 		latestAPIURL = origAPI
@@ -230,6 +233,7 @@ func saveUpdaterEndpoints(t *testing.T) {
 		releasesAtomURL = origAtom
 		releaseDLBaseURL = origDL
 		expandedAssetsBaseURL = origExp
+		allowTestHTTPURLs = origAllowHTTP
 		apiRateLimitUntil.Store(0)
 	})
 }
@@ -393,6 +397,35 @@ func TestHTMLNotesToMarkdown(t *testing.T) {
 	for _, want := range []string{"【Title & Notes】", `• One: a "b"`, "• Two", "Next"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("formatted html notes missing %q in %q", want, got)
+		}
+	}
+}
+
+func TestSafeDownloadURLWhitelist(t *testing.T) {
+	orig := allowTestHTTPURLs
+	allowTestHTTPURLs = false
+	defer func() { allowTestHTTPURLs = orig }()
+
+	okURLs := []string{
+		"https://github.com/Baicaioo1/WhiteDesk/releases/download/v1.2.7/WhiteDesk-macOS-Universal.zip",
+		"https://objects.githubusercontent.com/github-production-release-asset/12345",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/12345",
+	}
+	for _, u := range okURLs {
+		if !SafeDownloadURL(u) {
+			t.Fatalf("expected SafeDownloadURL(%q) = true", u)
+		}
+	}
+	badURLs := []string{
+		"http://github.com/Baicaioo1/WhiteDesk/releases/download/v1.2.7/a.zip",
+		"http://127.0.0.1:8080/a.zip",
+		"https://github.com/OtherUser/OtherRepo/releases/download/v1.0/a.zip",
+		"https://evil.example.com/WhiteDesk.exe",
+		"file:///tmp/WhiteDesk.dmg",
+	}
+	for _, u := range badURLs {
+		if SafeDownloadURL(u) {
+			t.Fatalf("expected SafeDownloadURL(%q) = false", u)
 		}
 	}
 }
