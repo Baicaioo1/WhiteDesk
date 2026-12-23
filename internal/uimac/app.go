@@ -1440,7 +1440,7 @@ func (a *appState) checkForUpdates(manual bool) {
 	C.wd_ui_invalidate()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		info, hasUpdate, err := updater.CheckLatest(ctx, config.AppVersion)
 		cancel()
 

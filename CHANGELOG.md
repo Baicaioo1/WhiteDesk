@@ -2,6 +2,18 @@
 
 WhiteDesk 的版本变更记录。每次发布新版时，`scripts/sync_readme.py` 会自动读取本文件顶部最新条目，同步更新中英文 README 的「最新更新 / What's New」卡片以及 GitHub Release 发布说明。
 
+## [v1.2.7] - 2026-12-24
+
+### 中文更新摘要
+- **修复检查更新时 GitHub API 返回 403 限流导致无法更新的问题**：在共享代理/VPN/NAT IP 触发 `api.github.com` 匿名 60 次/小时限流（HTTP 403/429）或超时时，自动回退到无限流的 `github.com` 网页端接口（`/releases/latest`、`SHA256SUMS.txt` / `expanded_assets` 与 `releases.atom`），并按 `X-RateLimit-Reset` 冷却跳过重复限流请求。
+- **双端更新超时放宽**：Windows 与 macOS 检查更新超时由 9 秒调整为 12 秒（API 单次最多 5 秒），为网页回退留出充足时间；同时补齐网页回退、展开资产解析、JSON 200 响应及 Atom HTML 说明解析单元测试。
+
+### Highlights (EN)
+- **Fix GitHub API 403 rate-limit failures during update checks**: When shared proxy/VPN/NAT IPs hit `api.github.com`'s unauthenticated 60 req/hr limit (HTTP 403/429) or timeout, the updater now falls back automatically to rate-limit-free `github.com` web endpoints (`/releases/latest`, `SHA256SUMS.txt` / `expanded_assets`, and `releases.atom`) and honors `X-RateLimit-Reset` cooldowns.
+- **Improved timeout budget & test coverage**: Raised update-check timeout from 9s to 12s (capping the API attempt at 5s) on both Windows and macOS, with unit tests covering 403 rate-limit cooldown, `expanded_assets` fallback, HTTP 200 JSON responses, and Atom HTML release-note conversion.
+
+---
+
 ## [v1.2.6] - 2026-12-24
 
 ### 中文更新摘要

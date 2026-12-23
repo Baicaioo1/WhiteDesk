@@ -72,7 +72,7 @@
     <!-- Section 1 Header Pills -->
     <text x="42" y="114" class="sans" font-size="9.5" font-weight="600" fill="#64748B">本机共享</text>
     <rect x="114" y="101" width="110" height="19" rx="9.5" fill="#EBF4FF" stroke="#007AFF" stroke-opacity="0.45" stroke-width="0.9"/>
-    <text x="169" y="114" text-anchor="middle" class="sans" font-size="9" font-weight="600" fill="#007AFF">检查更新 · v1.2.6</text>
+    <text x="169" y="114" text-anchor="middle" class="sans" font-size="9" font-weight="600" fill="#007AFF">检查更新 · v1.2.7</text>
     <rect x="292" y="101" width="116" height="19" rx="9.5" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="0.9"/>
     <text x="350" y="114" text-anchor="middle" class="sans" font-size="9" fill="#334155">本机：Studio-Mac</text>
 

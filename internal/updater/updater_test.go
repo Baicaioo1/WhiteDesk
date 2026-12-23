@@ -11,8 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -210,5 +213,183 @@ func TestCheckLatestFromURL(t *testing.T) {
 	status = http.StatusInternalServerError
 	if _, _, err := checkLatestFromURL(context.Background(), srv.URL, "1.1.1"); err == nil {
 		t.Fatal("expected error on HTTP 500 response")
+	}
+}
+
+func saveUpdaterEndpoints(t *testing.T) {
+	t.Helper()
+	origAPI := latestAPIURL
+	origWeb := latestWebURL
+	origAtom := releasesAtomURL
+	origDL := releaseDLBaseURL
+	origExp := expandedAssetsBaseURL
+	apiRateLimitUntil.Store(0)
+	t.Cleanup(func() {
+		latestAPIURL = origAPI
+		latestWebURL = origWeb
+		releasesAtomURL = origAtom
+		releaseDLBaseURL = origDL
+		expandedAssetsBaseURL = origExp
+		apiRateLimitUntil.Store(0)
+	})
+}
+
+func TestCheckLatestFallbackOnRateLimit403(t *testing.T) {
+	saveUpdaterEndpoints(t)
+
+	var apiHits atomic.Int32
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiHits.Add(1)
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer apiSrv.Close()
+
+	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Baicaioo1/WhiteDesk/releases/latest":
+			http.Redirect(w, r, "/Baicaioo1/WhiteDesk/releases/tag/v1.2.6", http.StatusFound)
+		case "/Baicaioo1/WhiteDesk/releases/download/v1.2.6/SHA256SUMS.txt":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(
+				strings.Repeat("a", 64) + "  WhiteDesk-Windows-x64-Portable.exe\n" +
+					strings.Repeat("b", 64) + "  WhiteDesk-Windows-x64-Setup.exe\n" +
+					strings.Repeat("c", 64) + "  WhiteDesk-macOS-Universal.dmg\n" +
+					strings.Repeat("d", 64) + "  WhiteDesk-macOS-Universal.zip\n",
+			))
+		case "/Baicaioo1/WhiteDesk/releases.atom":
+			w.Header().Set("Content-Type", "application/atom+xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.2.6</id>
+    <updated>2026-12-23T19:08:11Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/Baicaioo1/WhiteDesk/releases/tag/v1.2.6"/>
+    <title>WhiteDesk v1.2.6</title>
+    <content type="html">&lt;h3&gt;中文更新摘要&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;&lt;strong&gt;修复双开&lt;/strong&gt;：移除 &lt;code&gt;open -n&lt;/code&gt; &amp;amp; 刷缓存&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer webSrv.Close()
+
+	latestAPIURL = apiSrv.URL
+	latestWebURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/latest"
+	releasesAtomURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases.atom"
+	releaseDLBaseURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/download"
+	expandedAssetsBaseURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/expanded_assets"
+
+	info, hasUpdate, err := CheckLatest(context.Background(), "1.2.5")
+	if err != nil {
+		t.Fatalf("CheckLatest fallback failed: %v", err)
+	}
+	if !hasUpdate || info.Version != "1.2.6" || info.PublishedAt != "2026-12-23" {
+		t.Fatalf("unexpected fallback info: hasUpdate=%v info=%+v", hasUpdate, info)
+	}
+	if !strings.Contains(info.Notes, "【中文更新摘要】") || !strings.Contains(info.Notes, "• 修复双开：移除 open -n & 刷缓存") {
+		t.Fatalf("unexpected fallback notes: %q", info.Notes)
+	}
+	if info.ChecksumsURL != webSrv.URL+"/Baicaioo1/WhiteDesk/releases/download/v1.2.6/SHA256SUMS.txt" {
+		t.Fatalf("unexpected ChecksumsURL: %q", info.ChecksumsURL)
+	}
+	if info.SetupURL != webSrv.URL+"/Baicaioo1/WhiteDesk/releases/download/v1.2.6/WhiteDesk-Windows-x64-Setup.exe" {
+		t.Fatalf("unexpected SetupURL: %q", info.SetupURL)
+	}
+	if runtime.GOOS == "darwin" && info.AssetName != "WhiteDesk-macOS-Universal.zip" {
+		t.Fatalf("darwin AssetName = %q", info.AssetName)
+	}
+	if runtime.GOOS == "windows" && info.AssetName != "WhiteDesk-Windows-x64-Portable.exe" {
+		t.Fatalf("windows AssetName = %q", info.AssetName)
+	}
+
+	// Second call must skip the rate-limited API until X-RateLimit-Reset passes.
+	if _, has2, err := CheckLatest(context.Background(), "1.2.5"); err != nil || !has2 {
+		t.Fatalf("second CheckLatest failed: hasUpdate=%v err=%v", has2, err)
+	}
+	if got := apiHits.Load(); got != 1 {
+		t.Fatalf("apiHits = %d, want 1 (rate-limit cooldown should skip API)", got)
+	}
+}
+
+func TestCheckLatestWebFallbackExpandedAssets(t *testing.T) {
+	saveUpdaterEndpoints(t)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer apiSrv.Close()
+
+	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Baicaioo1/WhiteDesk/releases/latest":
+			http.Redirect(w, r, "/Baicaioo1/WhiteDesk/releases/tag/v1.2.6", http.StatusFound)
+		case "/Baicaioo1/WhiteDesk/releases/expanded_assets/v1.2.6":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<ul>
+<li><a href="/Baicaioo1/WhiteDesk/releases/download/v1.2.6/WhiteDesk-macOS-Universal.zip">zip</a></li>
+<li><a href="/Baicaioo1/WhiteDesk/releases/download/v1.2.6/WhiteDesk-Windows-x64-Portable.exe">exe</a></li>
+<li><a href="/Baicaioo1/WhiteDesk/releases/download/v1.2.6/WhiteDesk-Windows-x64-Setup.exe">setup</a></li>
+<li><a href="/Baicaioo1/WhiteDesk/releases/download/v1.2.5/WhiteDesk-macOS-Universal.zip">old</a></li>
+</ul>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer webSrv.Close()
+
+	latestAPIURL = apiSrv.URL
+	latestWebURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/latest"
+	releasesAtomURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases.atom"
+	releaseDLBaseURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/download"
+	expandedAssetsBaseURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/expanded_assets"
+
+	info, hasUpdate, err := CheckLatest(context.Background(), "1.2.5")
+	if err != nil || !hasUpdate {
+		t.Fatalf("expanded_assets fallback failed: hasUpdate=%v err=%v", hasUpdate, err)
+	}
+	if !strings.Contains(info.DownloadURL, "/releases/download/v1.2.6/") {
+		t.Fatalf("unexpected DownloadURL from expanded_assets: %q", info.DownloadURL)
+	}
+	if info.SetupURL != webSrv.URL+"/Baicaioo1/WhiteDesk/releases/download/v1.2.6/WhiteDesk-Windows-x64-Setup.exe" {
+		t.Fatalf("unexpected SetupURL from expanded_assets: %q", info.SetupURL)
+	}
+}
+
+func TestCheckLatestWebFallback200JSON(t *testing.T) {
+	saveUpdaterEndpoints(t)
+
+	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Baicaioo1/WhiteDesk/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tag_name":"v1.2.6"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer webSrv.Close()
+
+	latestAPIURL = webSrv.URL + "/api-down"
+	latestWebURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/latest"
+	releasesAtomURL = webSrv.URL + "/none.atom"
+	releaseDLBaseURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/download"
+	expandedAssetsBaseURL = webSrv.URL + "/Baicaioo1/WhiteDesk/releases/expanded_assets"
+
+	info, hasUpdate, err := CheckLatest(context.Background(), "1.2.5")
+	if err != nil || !hasUpdate || info.TagName != "v1.2.6" {
+		t.Fatalf("200 JSON fallback failed: hasUpdate=%v info=%+v err=%v", hasUpdate, info, err)
+	}
+}
+
+func TestHTMLNotesToMarkdown(t *testing.T) {
+	raw := `<h2>Title &amp; Notes</h2><ul><li><strong>One</strong>: <code>a &quot;b&quot;</code></li><li>Two<br/>Next</li></ul>`
+	got := FormatNotes(htmlNotesToMarkdown(raw))
+	for _, want := range []string{"【Title & Notes】", `• One: a "b"`, "• Two", "Next"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("formatted html notes missing %q in %q", want, got)
+		}
 	}
 }

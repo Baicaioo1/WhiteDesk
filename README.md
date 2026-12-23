@@ -44,11 +44,10 @@
 <br />
 
 <!-- AUTO:WHATS_NEW -->
-## ✨ `v1.2.6` 最新更新（2026-12-24）
+## ✨ `v1.2.7` 最新更新（2026-12-24）
 
-- **修复 macOS 更新或重启后出现两个 WhiteDesk 的问题**：修复更新替换与权限重启时提前释放单实例文件锁（`whitedesk.lock`）、以及重启脚本使用 `open -n` 强制拉起新实例导致的双开与双 Dock 图标问题。
-- **可靠退出与 LaunchServices 刷新**：重启前新增 2.5 秒兜底退出定时器，重启脚本等待旧进程退出（超时依次 `TERM`/`KILL`）并执行 `lsregister -f` 刷新 `.app` 缓存后改用 `open "$2"` 单实例拉起；移除 `onQuitClicked:` 重复调用 `goLauncherOnQuitApp()`。
-- **构建产物防污染系统启动库**：`build.sh` 打包完成后自动注销 `dist/WhiteDesk.app` 在 LaunchServices 中的注册记录，避免开发目录构建包干扰正式安装的 `/Applications/WhiteDesk.app`。
+- **修复检查更新时 GitHub API 返回 403 限流导致无法更新的问题**：在共享代理/VPN/NAT IP 触发 `api.github.com` 匿名 60 次/小时限流（HTTP 403/429）或超时时，自动回退到无限流的 `github.com` 网页端接口（`/releases/latest`、`SHA256SUMS.txt` / `expanded_assets` 与 `releases.atom`），并按 `X-RateLimit-Reset` 冷却跳过重复限流请求。
+- **双端更新超时放宽**：Windows 与 macOS 检查更新超时由 9 秒调整为 12 秒（API 单次最多 5 秒），为网页回退留出充足时间；同时补齐网页回退、展开资产解析、JSON 200 响应及 Atom HTML 说明解析单元测试。
 
 <sub>完整历史见 [CHANGELOG.md](CHANGELOG.md) · 安装包均在发布时自动同步本页</sub>
 <!-- /AUTO:WHATS_NEW -->

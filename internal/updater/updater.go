@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,6 +19,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"landesk/internal/config"
@@ -25,7 +29,14 @@ import (
 // ReleasesPageURL is the fallback GitHub Releases page for manual downloads.
 const ReleasesPageURL = "https://github.com/" + config.GitHubRepo + "/releases/latest"
 
-var latestAPIURL = "https://api.github.com/repos/" + config.GitHubRepo + "/releases/latest"
+var (
+	latestAPIURL          = "https://api.github.com/repos/" + config.GitHubRepo + "/releases/latest"
+	latestWebURL          = ReleasesPageURL
+	releasesAtomURL       = "https://github.com/" + config.GitHubRepo + "/releases.atom"
+	releaseDLBaseURL      = "https://github.com/" + config.GitHubRepo + "/releases/download"
+	expandedAssetsBaseURL = "https://github.com/" + config.GitHubRepo + "/releases/expanded_assets"
+	apiRateLimitUntil     atomic.Int64
+)
 
 // ReleaseAsset describes a binary installer attached to a GitHub Release.
 type ReleaseAsset struct {
@@ -61,7 +72,15 @@ type githubRelease struct {
 	Assets      []ReleaseAsset `json:"assets"`
 }
 
-var mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)\s]+)\)`)
+var (
+	mdLinkRe            = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)\s]+)\)`)
+	expandedAssetHrefRe = regexp.MustCompile(`href="([^"]*/releases/download/[^"/?#]+/([^"/?#]+))"`)
+	htmlOpenHeadingRe   = regexp.MustCompile(`(?i)<h[1-6][^>]*>`)
+	htmlCloseHeadingRe  = regexp.MustCompile(`(?i)</h[1-6]>`)
+	htmlOpenListItemRe  = regexp.MustCompile(`(?i)<li[^>]*>`)
+	htmlLineBreakRe     = regexp.MustCompile(`(?i)<(?:br\s*/?|/(?:p|div|ul|ol|li))>`)
+	htmlAnyTagRe        = regexp.MustCompile(`<[^>]+>`)
+)
 
 // SafeHTTPURL reports whether raw is an explicit http:// or https:// URL.
 func SafeHTTPURL(raw string) bool {
@@ -454,9 +473,66 @@ func formatMB(n int64) string {
 }
 
 // CheckLatest queries GitHub Releases for the newest release and compares it
-// against currentVersion.
+// against currentVersion, falling back to non-API github.com web endpoints when
+// api.github.com is rate-limited (HTTP 403/429) or unreachable.
 func CheckLatest(ctx context.Context, currentVersion string) (*ReleaseInfo, bool, error) {
-	return checkLatestFromURL(ctx, latestAPIURL, currentVersion)
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+	}
+
+	var apiErr error
+	if time.Now().Unix() >= apiRateLimitUntil.Load() {
+		apiCtx, apiCancel := context.WithTimeout(ctx, 5*time.Second)
+		info, hasUpdate, err := checkLatestFromURL(apiCtx, latestAPIURL, currentVersion)
+		apiCancel()
+		if err == nil {
+			return info, hasUpdate, nil
+		}
+		apiErr = err
+	}
+
+	info, hasUpdate, webErr := checkLatestFromWeb(ctx, currentVersion)
+	if webErr == nil {
+		return info, hasUpdate, nil
+	}
+	if apiErr != nil {
+		return nil, false, fmt.Errorf("%v；网页回退失败：%v", apiErr, webErr)
+	}
+	return nil, false, webErr
+}
+
+func newHTTPClient(respHeaderTimeout time.Duration, noRedirect bool) *http.Client {
+	cli := &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ResponseHeaderTimeout: respHeaderTimeout,
+		},
+	}
+	if noRedirect {
+		cli.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return cli
+}
+
+func recordRateLimit(resp *http.Response) bool {
+	if resp == nil || (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests) {
+		return false
+	}
+	remaining := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining"))
+	resetRaw := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset"))
+	if resp.StatusCode != http.StatusTooManyRequests && remaining != "0" && resetRaw == "" {
+		return false
+	}
+	until := time.Now().Add(10 * time.Minute).Unix()
+	if resetUnix, err := strconv.ParseInt(resetRaw, 10, 64); err == nil && resetUnix > time.Now().Unix() {
+		until = resetUnix
+	}
+	apiRateLimitUntil.Store(until)
+	return true
 }
 
 func checkLatestFromURL(ctx context.Context, endpoint, currentVersion string) (*ReleaseInfo, bool, error) {
@@ -472,14 +548,16 @@ func checkLatestFromURL(ctx context.Context, endpoint, currentVersion string) (*
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "WhiteDesk/"+strings.TrimSpace(currentVersion))
 
-	cli := &http.Client{Timeout: 8 * time.Second}
-	resp, err := cli.Do(req)
+	resp, err := newHTTPClient(8*time.Second, false).Do(req)
 	if err != nil {
 		return nil, false, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if endpoint == latestAPIURL && recordRateLimit(resp) {
+			return nil, false, fmt.Errorf("GitHub API 限流 (状态码 %d)", resp.StatusCode)
+		}
 		return nil, false, fmt.Errorf("GitHub API 返回状态码 %d", resp.StatusCode)
 	}
 
@@ -527,4 +605,265 @@ func checkLatestFromURL(ctx context.Context, endpoint, currentVersion string) (*
 		PublishedAt:    pub,
 	}
 	return info, CompareVersions(info.Version, currentVersion) > 0, nil
+}
+
+func checkLatestFromWeb(ctx context.Context, currentVersion string) (*ReleaseInfo, bool, error) {
+	tag, relURL, err := resolveLatestTagFromWeb(ctx, latestWebURL, currentVersion)
+	if err != nil {
+		return nil, false, err
+	}
+	ver := strings.TrimPrefix(strings.TrimPrefix(tag, "v"), "V")
+	if ver == "" {
+		return nil, false, fmt.Errorf("未从 GitHub Releases 页面获取到有效版本号")
+	}
+	if !SafeHTTPURL(relURL) {
+		relURL = ReleasesPageURL
+	}
+
+	var (
+		assets []ReleaseAsset
+		title  string
+		pub    string
+		body   string
+		wg     sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		assets = fetchWebReleaseAssets(ctx, tag, currentVersion)
+	}()
+	go func() {
+		defer wg.Done()
+		title, pub, body = fetchAtomReleaseEntry(ctx, releasesAtomURL, tag, currentVersion)
+	}()
+	wg.Wait()
+
+	if title == "" {
+		title = "WhiteDesk " + tag
+	}
+	assetName, dlURL := SelectSelfUpdateAsset(runtime.GOOS, assets, relURL)
+	setupName, setupURL := findSetupAsset(assets)
+	info := &ReleaseInfo{
+		Version:        ver,
+		TagName:        tag,
+		Title:          title,
+		Notes:          FormatNotes(body),
+		RawBody:        body,
+		ReleaseURL:     relURL,
+		AssetName:      assetName,
+		DownloadURL:    dlURL,
+		SetupAssetName: setupName,
+		SetupURL:       setupURL,
+		ChecksumsURL:   findChecksumsAsset(assets),
+		PublishedAt:    pub,
+	}
+	return info, CompareVersions(info.Version, currentVersion) > 0, nil
+}
+
+func resolveLatestTagFromWeb(ctx context.Context, webURL, currentVersion string) (tag, relURL string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, webURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "WhiteDesk/"+strings.TrimSpace(currentVersion))
+
+	resp, err := newHTTPClient(8*time.Second, true).Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		if loc == "" {
+			return "", "", fmt.Errorf("GitHub Releases 页面未返回重定向地址")
+		}
+		resolved, pErr := req.URL.Parse(loc)
+		if pErr != nil {
+			return "", "", pErr
+		}
+		const marker = "/releases/tag/"
+		idx := strings.Index(resolved.Path, marker)
+		if idx < 0 {
+			return "", "", fmt.Errorf("无法从重定向地址识别最新版本：%s", resolved.Path)
+		}
+		rawTag := strings.Trim(resolved.Path[idx+len(marker):], "/")
+		if slash := strings.IndexByte(rawTag, '/'); slash >= 0 {
+			rawTag = rawTag[:slash]
+		}
+		tag, err = url.PathUnescape(rawTag)
+		if err != nil || strings.TrimSpace(tag) == "" {
+			return "", "", fmt.Errorf("无法解析最新版本标签：%q", rawTag)
+		}
+		return strings.TrimSpace(tag), resolved.String(), nil
+	}
+
+	if resp.StatusCode == http.StatusOK {
+		var payload struct {
+			TagName string `json:"tag_name"`
+		}
+		if dErr := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload); dErr != nil {
+			return "", "", fmt.Errorf("解析 GitHub Releases JSON 失败: %w", dErr)
+		}
+		tag = strings.TrimSpace(payload.TagName)
+		if tag == "" {
+			return "", "", fmt.Errorf("GitHub Releases JSON 缺少 tag_name")
+		}
+		relURL = req.URL.Scheme + "://" + req.URL.Host + "/" + config.GitHubRepo + "/releases/tag/" + url.PathEscape(tag)
+		return tag, relURL, nil
+	}
+
+	return "", "", fmt.Errorf("GitHub Releases 页面返回状态码 %d", resp.StatusCode)
+}
+
+func fetchWebReleaseAssets(ctx context.Context, tag, currentVersion string) []ReleaseAsset {
+	escTag := url.PathEscape(tag)
+	dlBase := strings.TrimRight(releaseDLBaseURL, "/") + "/" + escTag
+	sumsURL := dlBase + "/SHA256SUMS.txt"
+	ua := "WhiteDesk/" + strings.TrimSpace(currentVersion)
+
+	if body, _, ok := httpGetSmall(ctx, sumsURL, ua, 256<<10); ok {
+		seen := make(map[string]bool)
+		var out []ReleaseAsset
+		for _, rawLine := range strings.Split(string(body), "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 2 || !isHex64(fields[0]) {
+				continue
+			}
+			entryName := strings.TrimSpace(strings.TrimPrefix(fields[1], "*"))
+			base := filepath.Base(strings.ReplaceAll(entryName, "\\", "/"))
+			key := strings.ToLower(base)
+			if base == "" || base == "." || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, ReleaseAsset{
+				Name:               base,
+				BrowserDownloadURL: dlBase + "/" + url.PathEscape(base),
+			})
+		}
+		if len(out) > 0 {
+			if !seen["sha256sums.txt"] {
+				out = append(out, ReleaseAsset{Name: "SHA256SUMS.txt", BrowserDownloadURL: sumsURL})
+			}
+			return out
+		}
+	}
+
+	expURL := strings.TrimRight(expandedAssetsBaseURL, "/") + "/" + escTag
+	body, baseURL, ok := httpGetSmall(ctx, expURL, ua, 512<<10)
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []ReleaseAsset
+	for _, m := range expandedAssetHrefRe.FindAllStringSubmatch(string(body), -1) {
+		rawHref := html.UnescapeString(m[1])
+		if !strings.Contains(rawHref, "/releases/download/"+escTag+"/") && !strings.Contains(rawHref, "/releases/download/"+tag+"/") {
+			continue
+		}
+		name, err := url.PathUnescape(m[2])
+		if err != nil || strings.TrimSpace(name) == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		resolved, err := baseURL.Parse(rawHref)
+		if err != nil || !SafeHTTPURL(resolved.String()) {
+			continue
+		}
+		seen[key] = true
+		out = append(out, ReleaseAsset{Name: name, BrowserDownloadURL: resolved.String()})
+	}
+	return out
+}
+
+type atomFeed struct {
+	Entries []atomEntry `xml:"entry"`
+}
+
+type atomEntry struct {
+	ID      string     `xml:"id"`
+	Title   string     `xml:"title"`
+	Updated string     `xml:"updated"`
+	Links   []atomLink `xml:"link"`
+	Content string     `xml:"content"`
+}
+
+type atomLink struct {
+	Href string `xml:"href,attr"`
+}
+
+func fetchAtomReleaseEntry(ctx context.Context, atomURL, tag, currentVersion string) (title, pub, body string) {
+	data, _, ok := httpGetSmall(ctx, atomURL, "WhiteDesk/"+strings.TrimSpace(currentVersion), 512<<10)
+	if !ok {
+		return "", "", ""
+	}
+	var feed atomFeed
+	if err := xml.Unmarshal(data, &feed); err != nil {
+		return "", "", ""
+	}
+	escTag := url.PathEscape(tag)
+	for _, e := range feed.Entries {
+		matched := strings.HasSuffix(strings.TrimSpace(e.ID), "/"+tag)
+		if !matched {
+			for _, l := range e.Links {
+				href := strings.TrimSpace(l.Href)
+				if strings.HasSuffix(href, "/releases/tag/"+tag) || strings.HasSuffix(href, "/releases/tag/"+escTag) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			continue
+		}
+		title = strings.TrimSpace(e.Title)
+		pub = strings.TrimSpace(e.Updated)
+		if len(pub) >= 10 {
+			pub = pub[:10]
+		}
+		return title, pub, htmlNotesToMarkdown(e.Content)
+	}
+	return "", "", ""
+}
+
+func httpGetSmall(ctx context.Context, rawURL, ua string, limit int64) ([]byte, *url.URL, bool) {
+	if !SafeHTTPURL(rawURL) {
+		return nil, nil, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, nil, false
+	}
+	req.Header.Set("User-Agent", ua)
+	resp, err := newHTTPClient(8*time.Second, false).Do(req)
+	if err != nil {
+		return nil, nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return nil, nil, false
+	}
+	return data, resp.Request.URL, true
+}
+
+func htmlNotesToMarkdown(s string) string {
+	s = htmlOpenHeadingRe.ReplaceAllString(s, "\n## ")
+	s = htmlCloseHeadingRe.ReplaceAllString(s, "\n")
+	s = htmlOpenListItemRe.ReplaceAllString(s, "\n- ")
+	s = htmlLineBreakRe.ReplaceAllString(s, "\n")
+	s = htmlAnyTagRe.ReplaceAllString(s, "")
+	return strings.TrimSpace(html.UnescapeString(s))
 }

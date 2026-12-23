@@ -44,11 +44,10 @@
 <br />
 
 <!-- AUTO:WHATS_NEW -->
-## ✨ What's New in `v1.2.6` (2026-12-24)
+## ✨ What's New in `v1.2.7` (2026-12-24)
 
-- **Fix duplicate WhiteDesk instances after macOS update or relaunch**: Stopped releasing the single-instance lock (`whitedesk.lock`) before process exit and replaced `open -n` with plain `open` so relaunching after an in-app update or permission reset no longer spawns two processes or duplicate Dock icons.
-- **Deterministic exit & LaunchServices refresh**: Added a 2.5s watchdog exit on relaunch, escalated PID wait (`TERM`/`KILL` fallback) plus `lsregister -f` cache refresh before reopening the swapped `.app`, and removed the duplicate `goLauncherOnQuitApp()` call in `onQuitClicked:`.
-- **Clean build hygiene**: Unregisters `dist/WhiteDesk.app` via `lsregister -u` at the end of `build.sh` so local build artifacts do not pollute macOS LaunchServices.
+- **Fix GitHub API 403 rate-limit failures during update checks**: When shared proxy/VPN/NAT IPs hit `api.github.com`'s unauthenticated 60 req/hr limit (HTTP 403/429) or timeout, the updater now falls back automatically to rate-limit-free `github.com` web endpoints (`/releases/latest`, `SHA256SUMS.txt` / `expanded_assets`, and `releases.atom`) and honors `X-RateLimit-Reset` cooldowns.
+- **Improved timeout budget & test coverage**: Raised update-check timeout from 9s to 12s (capping the API attempt at 5s) on both Windows and macOS, with unit tests covering 403 rate-limit cooldown, `expanded_assets` fallback, HTTP 200 JSON responses, and Atom HTML release-note conversion.
 
 <sub>Full history in [CHANGELOG.md](../CHANGELOG.md) · Release versions and file sizes auto-sync on every publish</sub>
 <!-- /AUTO:WHATS_NEW -->
