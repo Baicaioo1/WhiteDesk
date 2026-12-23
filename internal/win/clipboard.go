@@ -32,8 +32,11 @@ var (
 	clipClassOnce sync.Once
 	clipMu        sync.Mutex
 	clipWindows   = map[uintptr]*Clipboard{}
-	clipProc      = syscall.NewCallback(clipWndProc)
-	cfDropEffect  uintptr
+	clipProc            = syscall.NewCallback(clipWndProc)
+	cfDropEffect        uintptr
+	cfExcludeMonitor    uintptr
+	cfCanIncludeHistory uintptr
+	cfViewerIgnore      uintptr
 )
 
 // Clipboard implements platform.Clipboard. All clipboard access runs on one
@@ -171,10 +174,16 @@ func (c *Clipboard) run(ready chan error) {
 
 	clipClassOnce.Do(func() {
 		RegisterClass("WhiteDeskClipboard", clipProc, 0, 0)
-		fmtName := UTF16("Preferred DropEffect")
-		r, _, _ := pRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(fmtName)))
-		runtime.KeepAlive(fmtName)
-		cfDropEffect = r
+		regFmt := func(name string) uintptr {
+			p := UTF16(name)
+			r, _, _ := pRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(p)))
+			runtime.KeepAlive(p)
+			return r
+		}
+		cfDropEffect = regFmt("Preferred DropEffect")
+		cfExcludeMonitor = regFmt("ExcludeClipboardContentFromMonitorProcessing")
+		cfCanIncludeHistory = regFmt("CanIncludeInClipboardHistory")
+		cfViewerIgnore = regFmt("Clipboard Viewer Ignore")
 	})
 
 	if err := c.bindUserAndWindow(); err != nil {
@@ -357,12 +366,31 @@ func available(f uintptr) bool {
 	return r != 0
 }
 
+func isSensitiveClipboard() bool {
+	if cfExcludeMonitor != 0 && available(cfExcludeMonitor) {
+		return true
+	}
+	if cfViewerIgnore != 0 && available(cfViewerIgnore) {
+		return true
+	}
+	if cfCanIncludeHistory != 0 && available(cfCanIncludeHistory) {
+		h, _, _ := pGetClipboardData.Call(cfCanIncludeHistory)
+		if b := globalBytes(h); len(b) >= 4 && binary.LittleEndian.Uint32(b[:4]) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Clipboard) read() (platform.ClipContent, bool) {
 	var cc platform.ClipContent
 	if !c.open(false) {
 		return cc, false
 	}
 	defer pCloseClipboard.Call()
+	if isSensitiveClipboard() {
+		return cc, false
+	}
 	if available(CF_HDROP) {
 		h, _, _ := pGetClipboardData.Call(CF_HDROP)
 		if h != 0 {
