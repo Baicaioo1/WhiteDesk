@@ -38,7 +38,7 @@
 <!-- AUTO:KPI -->
 | Go 第三方依赖 | 硬件帧率 | 传输安全 | 原生安装包体积 |
 | :---: | :---: | :---: | :---: |
-| **`0`**<br><sub>100% 原生 OS API</sub> | **`120 FPS`**<br><sub>DXGI / SCK + 硬编硬解</sub> | **`TLS 1.3`**<br><sub>EKM 鉴权 · 零云中转</sub> | **`4.4 MB–7.8 MB`**<br><sub>Win x64 / Mac Universal</sub> |
+| **`0`**<br><sub>100% 原生 OS API</sub> | **`120 FPS`**<br><sub>DXGI / SCK + 硬编硬解</sub> | **`TLS 1.3`**<br><sub>EKM 鉴权 · 零云中转</sub> | **`4.5 MB–8.0 MB`**<br><sub>Win x64 / Mac Universal</sub> |
 <!-- /AUTO:KPI -->
 
 <br />
@@ -59,10 +59,10 @@
 <!-- AUTO:DOWNLOADS -->
 | 平台 | 类型 | 直链下载 | 体积 | 说明 |
 | :--- | :--- | :--- | :---: | :--- |
-| **Windows 10/11 (x64)** | 安装向导版 | [`WhiteDesk-Windows-x64-Setup.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Setup.exe) | `4.4 MB` | 创建快捷方式，无写入权限目录静默升级 |
-| **Windows 10/11 (x64)** | 单文件便携版 | [`WhiteDesk-Windows-x64-Portable.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Portable.exe) | `7.8 MB` | 免安装双击即用，支持应用内原地热替换 |
-| **macOS 12.3+ (M 系列 & Intel)** | 标准镜像 | [`WhiteDesk-macOS-Universal.dmg`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.dmg) | `7.4 MB` | 打开拖入 `Applications` 即可完成安装 |
-| **macOS 12.3+ (M 系列 & Intel)** | 便携压缩包 | [`WhiteDesk-macOS-Universal.zip`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.zip) | `6.6 MB` | 解压即用，亦为应用内直连更新默认包 |
+| **Windows 10/11 (x64)** | 安装向导版 | [`WhiteDesk-Windows-x64-Setup.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Setup.exe) | `4.5 MB` | 创建快捷方式，无写入权限目录静默升级 |
+| **Windows 10/11 (x64)** | 单文件便携版 | [`WhiteDesk-Windows-x64-Portable.exe`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Portable.exe) | `8.0 MB` | 免安装双击即用，支持应用内原地热替换 |
+| **macOS 12.3+ (M 系列 & Intel)** | 标准镜像 | [`WhiteDesk-macOS-Universal.dmg`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.dmg) | `7.5 MB` | 打开拖入 `Applications` 即可完成安装 |
+| **macOS 12.3+ (M 系列 & Intel)** | 便携压缩包 | [`WhiteDesk-macOS-Universal.zip`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.zip) | `6.8 MB` | 解压即用，亦为应用内直连更新默认包 |
 | **校验清单** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/SHA256SUMS.txt) | — | 应用内更新自动核验文件完整性 |
 <!-- /AUTO:DOWNLOADS -->
 
