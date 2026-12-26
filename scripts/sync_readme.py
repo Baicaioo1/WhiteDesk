@@ -768,73 +768,54 @@ def build_readme_blocks(
     badges = (
         f'<p>\n'
         f'  <a href="https://github.com/{repo}/releases/latest">'
-        f'<img src="https://img.shields.io/github/v/release/{repo}?style=flat-square&color=0A84FF&labelColor=0F172A&label=Release" alt="Release" /></a>\n'
-        f'  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Universal-34C759?style=flat-square&labelColor=0F172A" alt="Platform" />\n'
-        f'  <img src="https://img.shields.io/badge/Go-{go_ver}%2B-00ADD8?style=flat-square&labelColor=0F172A&logo=go&logoColor=white" alt="Go {go_ver}+" />\n'
-        f'  <img src="https://img.shields.io/badge/Go%20Deps-{ext_deps}-38BDF8?style=flat-square&labelColor=0F172A" alt="Zero Go Dependencies" />\n'
+        f'<img src="https://img.shields.io/github/v/release/{repo}?style=flat-square&color=0A84FF&labelColor=18181B&label=release" alt="Release" /></a>\n'
+        f'  <img src="https://img.shields.io/badge/platform-macOS%2012.3%2B%20%7C%20Windows%2010%2F11-27272A?style=flat-square&labelColor=18181B" alt="Platform" />\n'
         f'  <a href="https://github.com/{repo}/actions/workflows/release.yml">'
-        f'<img src="https://img.shields.io/github/actions/workflow/status/{repo}/release.yml?branch=main&style=flat-square&labelColor=0F172A&label=CI" alt="CI" /></a>\n'
+        f'<img src="https://img.shields.io/github/actions/workflow/status/{repo}/release.yml?branch=main&style=flat-square&labelColor=18181B&label=CI" alt="CI" /></a>\n'
         f'  <a href="{license_href}">'
-        f'<img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square&labelColor=0F172A" alt="MIT License" /></a>\n'
+        f'<img src="https://img.shields.io/badge/license-MIT-27272A?style=flat-square&labelColor=18181B" alt="MIT License" /></a>\n'
         f'</p>'
     )
-
-    if zh:
-        kpi = (
-            f'| Go 第三方依赖 | 硬件帧率 | 传输安全 | 原生安装包体积 |\n'
-            f'| :---: | :---: | :---: | :---: |\n'
-            f'| **`{ext_deps}`**<br><sub>100% 原生 OS API</sub> | **`120 FPS`**<br><sub>DXGI / SCK + 硬编硬解</sub> | **`TLS 1.3`**<br><sub>EKM 鉴权 · 零云中转</sub> | **`{sizes_range}`**<br><sub>Win x64 / Mac Universal</sub> |'
-        )
-    else:
-        kpi = (
-            f'| External Go Deps | Hardware Stream | Transport Security | Native Installers |\n'
-            f'| :---: | :---: | :---: | :---: |\n'
-            f'| **`{ext_deps}`**<br><sub>100% Native OS APIs</sub> | **`120 FPS`**<br><sub>DXGI / SCK + HW H.264</sub> | **`TLS 1.3`**<br><sub>EKM Auth · Zero Relay</sub> | **`{sizes_range}`**<br><sub>Win x64 / Mac Universal</sub> |'
-        )
 
     if latest:
         bullets = latest["zh"] if zh else latest["en"]
         date_str = f"（{latest['date']}）" if (zh and latest.get("date")) else (f" ({latest['date']})" if latest.get("date") else "")
-        title_line = (
-            f"## ✨ `v{version}` 最新更新{date_str}\n\n"
+        summary_line = (
+            f"<strong>最新更新 · v{version}{date_str}</strong>"
             if zh
-            else f"## ✨ What's New in `v{version}`{date_str}\n\n"
+            else f"<strong>What's New · v{version}{date_str}</strong>"
         )
         items_md = "\n".join(f"- {b}" for b in bullets)
         more = (
-            f"\n\n<sub>完整历史见 [CHANGELOG.md]({changelog_href}) · 安装包均在发布时自动同步本页</sub>"
+            f"\n\n完整记录见 [CHANGELOG.md]({changelog_href})。"
             if zh
-            else f"\n\n<sub>Full history in [CHANGELOG.md]({changelog_href}) · Release versions and file sizes auto-sync on every publish</sub>"
+            else f"\n\nFull history in [CHANGELOG.md]({changelog_href})."
         )
-        whats_new = title_line + items_md + more
+        whats_new = f"<details>\n<summary>{summary_line}</summary>\n\n{items_md}{more}\n</details>"
     else:
-        whats_new = f"## ✨ `v{version}`\n\n<sub>[CHANGELOG.md]({changelog_href})</sub>"
+        summary_line = f"<strong>最新更新 · v{version}</strong>" if zh else f"<strong>What's New · v{version}</strong>"
+        whats_new = f"<details>\n<summary>{summary_line}</summary>\n\n[CHANGELOG.md]({changelog_href})\n</details>"
 
     base_dl = f"https://github.com/{repo}/releases/latest/download"
     if zh:
         downloads = (
-            "| 平台 | 类型 | 直链下载 | 体积 | 说明 |\n"
-            "| :--- | :--- | :--- | :---: | :--- |\n"
-            f"| **Windows 10/11 (x64)** | 安装向导版 | [`WhiteDesk-Windows-x64-Setup.exe`]({base_dl}/WhiteDesk-Windows-x64-Setup.exe) | `{win_setup}` | 创建快捷方式，无写入权限目录静默升级 |\n"
-            f"| **Windows 10/11 (x64)** | 单文件便携版 | [`WhiteDesk-Windows-x64-Portable.exe`]({base_dl}/WhiteDesk-Windows-x64-Portable.exe) | `{win_port}` | 免安装双击即用，支持应用内原地热替换 |\n"
-            f"| **macOS 12.3+ (M 系列 & Intel)** | 标准镜像 | [`WhiteDesk-macOS-Universal.dmg`]({base_dl}/WhiteDesk-macOS-Universal.dmg) | `{mac_dmg}` | 打开拖入 `Applications` 即可完成安装 |\n"
-            f"| **macOS 12.3+ (M 系列 & Intel)** | 便携压缩包 | [`WhiteDesk-macOS-Universal.zip`]({base_dl}/WhiteDesk-macOS-Universal.zip) | `{mac_zip}` | 解压即用，亦为应用内直连更新默认包 |\n"
-            f"| **校验清单** | SHA-256 | [`SHA256SUMS.txt`]({base_dl}/SHA256SUMS.txt) | — | 应用内更新自动核验文件完整性 |"
+            "| 平台 | 安装包 | 版本与要求 |\n"
+            "| :--- | :--- | :--- |\n"
+            f"| **macOS** | [DMG]({base_dl}/WhiteDesk-macOS-Universal.dmg) (`{mac_dmg}`) · [ZIP]({base_dl}/WhiteDesk-macOS-Universal.zip) (`{mac_zip}`) | macOS 12.3+ · Apple Silicon / Intel |\n"
+            f"| **Windows** | [Setup]({base_dl}/WhiteDesk-Windows-x64-Setup.exe) (`{win_setup}`) · [Portable]({base_dl}/WhiteDesk-Windows-x64-Portable.exe) (`{win_port}`) | Windows 10/11 (x64) |\n\n"
+            f"<sub>校验清单：[SHA256SUMS.txt]({base_dl}/SHA256SUMS.txt) · 全部版本：[GitHub Releases](https://github.com/{repo}/releases)</sub>"
         )
     else:
         downloads = (
-            "| Platform | Package | Direct Download | Size | Notes |\n"
-            "| :--- | :--- | :--- | :---: | :--- |\n"
-            f"| **Windows 10/11 (x64)** | Setup Installer | [`WhiteDesk-Windows-x64-Setup.exe`]({base_dl}/WhiteDesk-Windows-x64-Setup.exe) | `{win_setup}` | Start menu & desktop shortcuts, silent upgrade fallback |\n"
-            f"| **Windows 10/11 (x64)** | Portable Single `.exe` | [`WhiteDesk-Windows-x64-Portable.exe`]({base_dl}/WhiteDesk-Windows-x64-Portable.exe) | `{win_port}` | No install needed, supports in-place hot self-update |\n"
-            f"| **macOS 12.3+ (Universal)** | Disk Image | [`WhiteDesk-macOS-Universal.dmg`]({base_dl}/WhiteDesk-macOS-Universal.dmg) | `{mac_dmg}` | Drag `WhiteDesk.app` into `/Applications` |\n"
-            f"| **macOS 12.3+ (Universal)** | Zip Archive | [`WhiteDesk-macOS-Universal.zip`]({base_dl}/WhiteDesk-macOS-Universal.zip) | `{mac_zip}` | Ready to run, default payload for in-app updates |\n"
-            f"| **Checksums** | SHA-256 | [`SHA256SUMS.txt`]({base_dl}/SHA256SUMS.txt) | — | Automatically verified by the in-app updater |"
+            "| Platform | Packages | Requirements |\n"
+            "| :--- | :--- | :--- |\n"
+            f"| **macOS** | [DMG]({base_dl}/WhiteDesk-macOS-Universal.dmg) (`{mac_dmg}`) · [ZIP]({base_dl}/WhiteDesk-macOS-Universal.zip) (`{mac_zip}`) | macOS 12.3+ · Apple Silicon / Intel |\n"
+            f"| **Windows** | [Setup]({base_dl}/WhiteDesk-Windows-x64-Setup.exe) (`{win_setup}`) · [Portable]({base_dl}/WhiteDesk-Windows-x64-Portable.exe) (`{win_port}`) | Windows 10/11 (x64) |\n\n"
+            f"<sub>Checksums: [SHA256SUMS.txt]({base_dl}/SHA256SUMS.txt) · All versions: [GitHub Releases](https://github.com/{repo}/releases)</sub>"
         )
 
     return {
         "BADGES": badges,
-        "KPI": kpi,
         "WHATS_NEW": whats_new,
         "DOWNLOADS": downloads,
     }
