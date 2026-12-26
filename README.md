@@ -19,11 +19,7 @@
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-zh-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-zh-light.svg" />
-  <img src="docs/assets/hero-zh-dark.svg" width="880" alt="WhiteDesk 局域网远程桌面" />
-</picture>
+<img src="docs/assets/preview.png" width="860" alt="WhiteDesk 局域网远程桌面" />
 
 </div>
 

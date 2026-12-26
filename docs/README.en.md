@@ -19,11 +19,7 @@ Zero-dependency, GPU-accelerated LAN remote desktop &amp; file transfer
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-en-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/hero-en-light.svg" />
-  <img src="assets/hero-en-dark.svg" width="880" alt="WhiteDesk LAN remote desktop" />
-</picture>
+<img src="assets/preview.png" width="860" alt="WhiteDesk LAN remote desktop" />
 
 </div>
 
