@@ -12,7 +12,7 @@
   <!-- Column Headers -->
   <rect x="152" y="44" width="380" height="26" rx="7" fill="#132B4D"/>
   <text x="166" y="60.5" class="sans" font-size="10.2" font-weight="700" fill="#38BDF8">Windows 10/11 (x64)</text>
-  <text x="520" y="60.5" text-anchor="end" class="mono" font-size="8.8" font-weight="600" fill="#CBD5E1">Setup 4.5 MB · Portable 8.0 MB</text>
+  <text x="520" y="60.5" text-anchor="end" class="mono" font-size="8.8" font-weight="600" fill="#CBD5E1">Setup 4.4 MB · Portable 7.6 MB</text>
 
   <rect x="544" y="44" width="388" height="26" rx="7" fill="#0D2D24"/>
   <text x="558" y="60.5" class="sans" font-size="10.2" font-weight="700" fill="#34D399">macOS 12.3+ (Universal)</text>

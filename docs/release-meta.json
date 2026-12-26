@@ -1,12 +1,10 @@
 {
-  "version": "1.2.8",
-  "tag": "v1.2.8",
-  "published_at": "2026-12-23",
+  "version": "1.2.9",
+  "tag": "v1.2.9",
+  "published_at": "2026-12-26",
   "assets": {
-    "SHA256SUMS.txt": 391,
-    "WhiteDesk-macOS-Universal.dmg": 7918524,
-    "WhiteDesk-macOS-Universal.zip": 7106112,
-    "WhiteDesk-Windows-x64-Portable.exe": 8375296,
-    "WhiteDesk-Windows-x64-Setup.exe": 4721020
+    "SHA256SUMS.txt": 192,
+    "WhiteDesk-macOS-Universal.dmg": 7962877,
+    "WhiteDesk-macOS-Universal.zip": 7142938
   }
 }

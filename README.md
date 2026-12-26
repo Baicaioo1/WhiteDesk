@@ -31,7 +31,7 @@
 | 平台 | 安装包 | 版本与要求 |
 | :--- | :--- | :--- |
 | **macOS** | [DMG](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.dmg) (`7.6 MB`) · [ZIP](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-macOS-Universal.zip) (`6.8 MB`) | macOS 12.3+ · Apple Silicon / Intel |
-| **Windows** | [Setup](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Setup.exe) (`4.5 MB`) · [Portable](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Portable.exe) (`8.0 MB`) | Windows 10/11 (x64) |
+| **Windows** | [Setup](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Setup.exe) (`4.4 MB`) · [Portable](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/WhiteDesk-Windows-x64-Portable.exe) (`7.6 MB`) | Windows 10/11 (x64) |
 
 <sub>校验清单：[SHA256SUMS.txt](https://github.com/Baicaioo1/WhiteDesk/releases/latest/download/SHA256SUMS.txt) · 全部版本：[GitHub Releases](https://github.com/Baicaioo1/WhiteDesk/releases)</sub>
 <!-- /AUTO:DOWNLOADS -->
