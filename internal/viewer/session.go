@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -249,14 +250,12 @@ func (s *Session) SetH264Sink(sink platform.H264Sink) {
 
 	s.sinkMu.Lock()
 	s.sink = sink
+	if sink != nil && w > 0 && h > 0 {
+		sink.Configure(w, h)
+	}
 	s.sinkMu.Unlock()
 	if sink != nil {
-		go func() {
-			if w > 0 && h > 0 {
-				sink.Configure(w, h)
-			}
-			s.video.WriteMsg(proto.MsgRequestIDR)
-		}()
+		go s.video.WriteMsg(proto.MsgRequestIDR)
 	}
 }
 
@@ -288,6 +287,12 @@ func (s *Session) videoReader() {
 			var info proto.ScreenInfo
 			if json.Unmarshal(b, &info) != nil {
 				continue
+			}
+			if info.W <= 0 || info.H <= 0 || info.W > 16384 || info.H > 16384 || int64(info.W)*int64(info.H) > (64<<20) {
+				continue
+			}
+			if info.Current < 0 || (len(info.Monitors) > 0 && info.Current >= len(info.Monitors)) {
+				info.Current = 0
 			}
 			s.fbMu.Lock()
 			if info.W != s.info.W || info.H != s.info.H || s.fb == nil {
@@ -490,7 +495,7 @@ func (s *Session) MouseMove(x, y int) {
 	s.fbMu.Lock()
 	info := s.info
 	s.fbMu.Unlock()
-	if info.Current < len(info.Monitors) {
+	if info.Current >= 0 && info.Current < len(info.Monitors) {
 		m := info.Monitors[info.Current]
 		x += m.X
 		y += m.Y
@@ -544,10 +549,18 @@ func (s *Session) ctrlReader() {
 				continue
 			}
 			go func() {
-				if off.Total > s.opt.AutoLimit && (s.cb.ConfirmDownload == nil || !s.cb.ConfirmDownload(off)) {
-					return
+				confirmed := false
+				if off.Total > s.opt.AutoLimit {
+					if s.cb.ConfirmDownload == nil || !s.cb.ConfirmDownload(off) {
+						return
+					}
+					confirmed = true
 				}
-				s.Download(off)
+				var limit int64
+				if !confirmed && s.opt.AutoLimit > 0 {
+					limit = s.opt.AutoLimit
+				}
+				s.downloadWithLimit(off, limit)
 			}()
 		case proto.MsgNotice:
 			var n proto.Notice
@@ -641,7 +654,7 @@ func (s *Session) clipLoop() {
 	}
 }
 
-var retryBackoffs = []time.Duration{
+var RetryBackoffs = []time.Duration{
 	1 * time.Second,
 	2 * time.Second,
 	4 * time.Second,
@@ -717,7 +730,7 @@ func (s *Session) UploadDrop(paths []string, monX, monY int, hasPos bool) error 
 		s.fbMu.Lock()
 		info := s.info
 		s.fbMu.Unlock()
-		if info.Current < len(info.Monitors) {
+		if info.Current >= 0 && info.Current < len(info.Monitors) {
 			m := info.Monitors[info.Current]
 			monX += m.X
 			monY += m.Y
@@ -788,7 +801,7 @@ func (s *Session) uploadV2(entries []proto.Entry, n int, total int64, purpose st
 				return err
 			}
 			s.status("⏳ 连接中断，正在重试 (%d/%d)…", noProgress, maxNoProgress)
-			if !sleepOrCancel(retryBackoffs[min(noProgress-1, len(retryBackoffs)-1)], s.xferCancel) {
+			if !sleepOrCancel(RetryBackoffs[min(noProgress-1, len(RetryBackoffs)-1)], s.xferCancel) {
 				s.status("✕ 发送已取消")
 				return errors.New("传输已取消")
 			}
@@ -883,7 +896,7 @@ func (s *Session) uploadV2(entries []proto.Entry, n int, total int64, purpose st
 			pct = float64(lastDone) * 100 / float64(total)
 		}
 		s.status("⏳ 连接中断，正在从 %.0f%% 断点续传 (%d/%d)…", pct, noProgress, maxNoProgress)
-		if !sleepOrCancel(retryBackoffs[min(max(0, noProgress-1), len(retryBackoffs)-1)], s.xferCancel) {
+		if !sleepOrCancel(RetryBackoffs[min(max(0, noProgress-1), len(RetryBackoffs)-1)], s.xferCancel) {
 			s.status("✕ 发送已取消")
 			return errors.New("传输已取消")
 		}
@@ -941,20 +954,28 @@ func (s *Session) uploadV1(entries []proto.Entry, n int, total int64, purpose st
 
 // Download fetches files the host offered and puts them on the local clipboard.
 func (s *Session) Download(off proto.ClipFilesOffer) ([]string, error) {
+	return s.downloadWithLimit(off, 0)
+}
+
+func (s *Session) downloadWithLimit(off proto.ClipFilesOffer, maxBytes int64) ([]string, error) {
+	if off.ID == "" || strings.ContainsAny(off.ID, `/\`) || strings.Contains(off.ID, "..") {
+		return nil, errors.New("非法的远程文件传输标识")
+	}
 	s.lockTransfer()
 	defer s.xferMu.Unlock()
 	s.activeTransfers.Add(1)
 	defer s.activeTransfers.Add(-1)
 	host.CleanTemp(s.opt.TempDir)
 
-	dest := filepath.Join(s.opt.TempDir, "clip", off.ID)
+	// Never embed remote-supplied off.ID into local filesystem paths.
+	dest := filepath.Join(s.opt.TempDir, "clip", newTransferID())
 	if s.Host.FileProto >= 2 {
-		return s.downloadV2(off, dest)
+		return s.downloadV2(off, dest, maxBytes)
 	}
-	return s.downloadV1(off, dest)
+	return s.downloadV1(off, dest, maxBytes)
 }
 
-func (s *Session) downloadV2(off proto.ClipFilesOffer, dest string) ([]string, error) {
+func (s *Session) downloadV2(off proto.ClipFilesOffer, dest string, maxBytes int64) ([]string, error) {
 	xferID := newTransferID()
 	st := transfer.NewReceiveState(dest, false, xferID)
 	t0 := time.Now()
@@ -988,7 +1009,7 @@ func (s *Session) downloadV2(off proto.ClipFilesOffer, dest string) ([]string, e
 				return nil, err
 			}
 			s.status("⏳ 连接中断，正在重试 (%d/%d)…", noProgress, maxNoProgress)
-			if !sleepOrCancel(retryBackoffs[min(noProgress-1, len(retryBackoffs)-1)], s.xferCancel) {
+			if !sleepOrCancel(RetryBackoffs[min(noProgress-1, len(RetryBackoffs)-1)], s.xferCancel) {
 				st.CleanupPartial()
 				s.status("✕ 下载已取消")
 				return nil, errors.New("传输已取消")
@@ -1018,6 +1039,12 @@ func (s *Session) downloadV2(off proto.ClipFilesOffer, dest string) ([]string, e
 				st.CleanupPartial()
 				s.status("✕ 下载失败: %s", hdr.Error)
 				return nil, errors.New(hdr.Error)
+			} else if maxBytes > 0 && hdr.Total > maxBytes {
+				c.Close()
+				st.CleanupPartial()
+				err := errors.New("远程文件实际大小超过自动接收上限")
+				s.status("✕ 下载已拦截: %v", err)
+				return nil, err
 			} else {
 				startBase := st.CompletedBytes()
 				tops, adv, perm, rerr := transfer.ReceiveChunked(c, st, hdr.Total, progressFn(s, "↓ 接收", time.Now(), startBase))
@@ -1062,7 +1089,7 @@ func (s *Session) downloadV2(off proto.ClipFilesOffer, dest string) ([]string, e
 			pct = float64(st.CompletedBytes()) * 100 / float64(off.Total)
 		}
 		s.status("⏳ 连接中断，正在从 %.0f%% 断点续传 (%d/%d)…", pct, noProgress, maxNoProgress)
-		if !sleepOrCancel(retryBackoffs[min(max(0, noProgress-1), len(retryBackoffs)-1)], s.xferCancel) {
+		if !sleepOrCancel(RetryBackoffs[min(max(0, noProgress-1), len(RetryBackoffs)-1)], s.xferCancel) {
 			st.CleanupPartial()
 			s.status("✕ 下载已取消")
 			return nil, errors.New("传输已取消")
@@ -1073,7 +1100,7 @@ func (s *Session) downloadV2(off proto.ClipFilesOffer, dest string) ([]string, e
 	return nil, lastErr
 }
 
-func (s *Session) downloadV1(off proto.ClipFilesOffer, dest string) ([]string, error) {
+func (s *Session) downloadV1(off proto.ClipFilesOffer, dest string, maxBytes int64) ([]string, error) {
 	c, err := proto.Dial(s.opt.Addr, s.opt.Password, proto.ChanFile)
 	if err != nil {
 		s.status("✕ 传输连接失败: %v", err)
@@ -1093,7 +1120,7 @@ func (s *Session) downloadV1(off proto.ClipFilesOffer, dest string) ([]string, e
 		s.status("✕ 下载失败: %s", hdr.Error)
 		return nil, errors.New(hdr.Error)
 	}
-	tops, err := transfer.Receive(c, dest, false, hdr.Total, progressFn(s, "↓ 接收", time.Now(), 0))
+	tops, err := transfer.ReceiveMax(c, dest, false, hdr.Total, maxBytes, progressFn(s, "↓ 接收", time.Now(), 0))
 	if err != nil {
 		s.status("✕ 下载失败: %v", err)
 		return nil, err

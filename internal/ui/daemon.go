@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -219,25 +219,35 @@ func runAgentMode() {
 
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
+	cfgPath := filepath.Join(config.SharedDir(), "config.json")
+	var lastCfgMod time.Time
+	var lastStatePub time.Time
 	for range ticker.C {
-		latest := config.Load()
-		if !latest.HostEnabled {
-			addLog("被控开关已关闭，停止守护监听")
-			return
-		}
-		if latest.Password != "" && latest.Password != cfg.Password {
-			cfg.Password = latest.Password
-			srv.SetPassword(latest.Password)
-			addLog("已同步更新远程访问密码")
-		}
-		if nextName := latest.EffectiveDeviceName(hostname()); nextName != curName {
-			curName = nextName
-			srv.SetName(curName)
-			startDisc(curName)
-			addLog("已同步更新本机设备名称为「%s」", curName)
-		}
-		if latest.InboxDir != "" && !strings.Contains(strings.ToLower(latest.InboxDir), `\systemprofile`) {
-			srv.InboxDir = latest.InboxDir
+		if st, err := os.Stat(cfgPath); err == nil && st.ModTime().Equal(lastCfgMod) {
+			// Skip redundant disk read/JSON unmarshal when config.json has not changed.
+		} else {
+			if st, err := os.Stat(cfgPath); err == nil {
+				lastCfgMod = st.ModTime()
+			}
+			latest := config.Load()
+			if !latest.HostEnabled {
+				addLog("被控开关已关闭，停止守护监听")
+				return
+			}
+			if latest.Password != "" && latest.Password != cfg.Password {
+				cfg.Password = latest.Password
+				srv.SetPassword(latest.Password)
+				addLog("已同步更新远程访问密码")
+			}
+			if nextName := latest.EffectiveDeviceName(hostname()); nextName != curName {
+				curName = nextName
+				srv.SetName(curName)
+				startDisc(curName)
+				addLog("已同步更新本机设备名称为「%s」", curName)
+			}
+			if isSafeSystemInboxDir(latest.InboxDir) {
+				srv.SetInboxDir(latest.InboxDir)
+			}
 		}
 		// Retry attaching clipboard if desktop wasn't ready during early boot.
 		if srv.GetClipboard() == nil {
@@ -250,6 +260,9 @@ func runAgentMode() {
 		nCli := clients
 		mu.Unlock()
 		win.KeepSystemAwake(nCli > 0)
-		publishState()
+		if time.Since(lastStatePub) >= 2500*time.Millisecond {
+			lastStatePub = time.Now()
+			publishState()
+		}
 	}
 }

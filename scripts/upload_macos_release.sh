@@ -17,8 +17,12 @@ VER="${RAW_TAG#v}"
 TAG="v${VER}"
 REPO="${GITHUB_REPO:-Baicaioo1/WhiteDesk}"
 
+echo "==> Running pre-release race tests and README check..."
+MACOSX_DEPLOYMENT_TARGET=12.3 go test -race -count=1 ./...
+python3 scripts/sync_readme.py --check
+
 echo "==> Building WhiteDesk ${TAG} (macOS Universal)..."
-VERSION="$VER" sh ./build.sh
+VERSION="$VER" sh ./build.sh --mac-only
 
 DMG_OUT="dist/WhiteDesk-macOS-Universal.dmg"
 ZIP_OUT="dist/WhiteDesk-macOS-Universal.zip"

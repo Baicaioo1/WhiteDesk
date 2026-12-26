@@ -115,6 +115,30 @@ func grantSharedDirAccess() {
 
 // hardenServiceBinDir restricts %ProgramData%\WhiteDesk\bin so only SYSTEM and Administrators
 // can modify the service executable while standard users have read/execute access only.
+// isSafeSystemInboxDir blocks privilege-escalation targets when the SYSTEM service
+// reloads user-writable config.json (never allow writing into bin\, System32, Program Files, or systemprofile).
+func isSafeSystemInboxDir(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	clean := strings.ToLower(filepath.Clean(dir))
+	binDir := strings.ToLower(filepath.Clean(serviceBinDir()))
+	if clean == binDir || strings.HasPrefix(clean, binDir+string(filepath.Separator)) || strings.HasPrefix(clean, binDir+`\`) {
+		return false
+	}
+	for _, blocked := range []string{`\systemprofile`, `\windows\`, `\program files`, `\program files (x86)`} {
+		if strings.Contains(clean, blocked) {
+			return false
+		}
+	}
+	if sr := strings.ToLower(strings.TrimSpace(os.Getenv("SystemRoot"))); sr != "" {
+		if clean == sr || strings.HasPrefix(clean, sr+`\`) {
+			return false
+		}
+	}
+	return true
+}
+
 func hardenServiceBinDir() {
 	bd := serviceBinDir()
 	os.MkdirAll(bd, 0o755)

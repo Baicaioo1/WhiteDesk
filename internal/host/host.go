@@ -88,7 +88,7 @@ type hostIncoming struct {
 	count      int
 	total      int64
 	state      *transfer.ReceiveState
-	lastActive time.Time
+	lastActive atomic.Int64
 	done       bool
 }
 
@@ -99,8 +99,22 @@ type hostOutgoing struct {
 	entries    []proto.Entry
 	total      int64
 	count      int
-	lastActive time.Time
+	lastActive atomic.Int64
 	done       bool
+}
+
+// SetInboxDir updates the receive directory safely while the server is running.
+func (s *Server) SetInboxDir(dir string) {
+	s.mu.Lock()
+	s.InboxDir = dir
+	s.mu.Unlock()
+}
+
+func (s *Server) getInboxDir() string {
+	s.mu.Lock()
+	d := s.InboxDir
+	s.mu.Unlock()
+	return d
 }
 
 type clipSetReq struct {
@@ -439,7 +453,7 @@ func (s *Server) handleControl(c *proto.Conn) {
 		Name:      s.getName(),
 		DeviceID:  s.DeviceID,
 		Elevated:  s.Elevated,
-		Inbox:     s.InboxDir,
+		Inbox:     s.getInboxDir(),
 		OS:        runtime.GOOS,
 		FileProto: 2,
 	}); err != nil {
@@ -628,7 +642,11 @@ func (s *Server) broadcast(t byte, v any) {
 	}
 	s.mu.Unlock()
 	for _, c := range conns {
-		go c.WriteJSON(t, v)
+		conn := c
+		go func() {
+			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_ = conn.WriteJSON(t, v)
+		}()
 	}
 }
 
@@ -722,13 +740,14 @@ func (s *Server) handleFile(c *proto.Conn) {
 	who := hostOnly(c.RemoteAddr())
 	switch t {
 	case proto.MsgFilePut:
-		dest, unique := s.InboxDir, true
+		inbox := s.getInboxDir()
+		dest, unique := inbox, true
 		switch hdr.Purpose {
 		case "clip":
 			dest, unique = filepath.Join(s.TempDir, "clip", randID()), false
 		case "drop":
 			if hdr.HasDropPos && s.DropResolver != nil {
-				if cand := s.DropResolver(hdr.DropX, hdr.DropY, s.InboxDir); writableDir(cand) {
+				if cand := s.DropResolver(hdr.DropX, hdr.DropY, inbox); writableDir(cand) {
 					dest = cand
 				}
 			}
@@ -783,35 +802,51 @@ func (s *Server) handleFilePutV2(c *proto.Conn, hdr proto.FileHeader, who string
 	}
 	s.mu.Lock()
 	tr := s.inTransfers[tid]
+	inbox := s.InboxDir
+	s.mu.Unlock()
+
+	// Resolve destination & sweep temp outside s.mu so slow osascript/disk I/O never stalls control sessions.
+	var newDest string
+	var newUnique bool
 	if tr == nil {
-		dest, unique := s.InboxDir, true
+		newDest, newUnique = inbox, true
 		switch hdr.Purpose {
 		case "clip":
 			CleanTemp(s.TempDir)
-			dest, unique = filepath.Join(s.TempDir, "clip", randID()), false
+			newDest, newUnique = filepath.Join(s.TempDir, "clip", randID()), false
 		case "drop":
 			if hdr.HasDropPos && s.DropResolver != nil {
-				if cand := s.DropResolver(hdr.DropX, hdr.DropY, s.InboxDir); writableDir(cand) {
-					dest = cand
+				if cand := s.DropResolver(hdr.DropX, hdr.DropY, inbox); writableDir(cand) {
+					newDest = cand
 				}
 			}
 		}
-		tr = &hostIncoming{
-			dest:       dest,
-			purpose:    hdr.Purpose,
-			count:      hdr.Count,
-			total:      hdr.Total,
-			state:      transfer.NewReceiveState(dest, unique, tid),
-			lastActive: time.Now(),
+	}
+
+	var prev *proto.Conn
+	s.mu.Lock()
+	tr = s.inTransfers[tid]
+	if tr == nil {
+		if newDest == "" {
+			newDest, newUnique = s.InboxDir, true
 		}
+		tr = &hostIncoming{
+			dest:    newDest,
+			purpose: hdr.Purpose,
+			count:   hdr.Count,
+			total:   hdr.Total,
+			state:   transfer.NewReceiveState(newDest, newUnique, tid),
+		}
+		tr.lastActive.Store(time.Now().UnixNano())
 		s.inTransfers[tid] = tr
 	}
-	s.mu.Unlock()
-
 	tr.connMu.Lock()
-	prev := tr.activeConn
+	prev = tr.activeConn
 	tr.activeConn = c
 	tr.connMu.Unlock()
+	tr.lastActive.Store(time.Now().UnixNano())
+	s.mu.Unlock()
+
 	if prev != nil && prev != c {
 		_ = prev.Close()
 	}
@@ -833,7 +868,7 @@ func (s *Server) handleFilePutV2(c *proto.Conn, hdr proto.FileHeader, who string
 	}
 
 	tr.state.VerifyOnDisk()
-	tr.lastActive = time.Now()
+	tr.lastActive.Store(time.Now().UnixNano())
 	chunkSize := transfer.ClampChunkSize(hdr.ChunkSize)
 	c.SetWriteDeadline(time.Now().Add(transfer.IOTimeout))
 	if err := c.WriteJSON(proto.MsgFileResume, proto.FileResume{
@@ -861,7 +896,7 @@ func (s *Server) handleFilePutV2(c *proto.Conn, hdr proto.FileHeader, who string
 			s.mu.Unlock()
 			s.logf("接收 %s 的文件失败: %v", who, err)
 		} else {
-			tr.lastActive = time.Now()
+			tr.lastActive.Store(time.Now().UnixNano())
 			s.logf("接收 %s 的文件中断（已保留断点 %s），等待续传: %v", who, HumanSize(tr.state.CompletedBytes()), err)
 		}
 		return
@@ -913,16 +948,20 @@ func (s *Server) handleFileGetV2(c *proto.Conn, hdr proto.FileHeader, who string
 		s.mu.Lock()
 		out = s.outTransfers[tid]
 		if out == nil {
-			out = &hostOutgoing{entries: entries, total: total, count: n, lastActive: time.Now()}
+			out = &hostOutgoing{entries: entries, total: total, count: n}
+			out.lastActive.Store(time.Now().UnixNano())
 			s.outTransfers[tid] = out
 		}
 		s.mu.Unlock()
 	}
 
+	s.mu.Lock()
 	out.connMu.Lock()
 	prev := out.activeConn
 	out.activeConn = c
 	out.connMu.Unlock()
+	out.lastActive.Store(time.Now().UnixNano())
+	s.mu.Unlock()
 	if prev != nil && prev != c {
 		_ = prev.Close()
 	}
@@ -953,7 +992,7 @@ func (s *Server) handleFileGetV2(c *proto.Conn, hdr proto.FileHeader, who string
 		return
 	}
 
-	out.lastActive = time.Now()
+	out.lastActive.Store(time.Now().UnixNano())
 	chunkSize := transfer.ClampChunkSize(hdr.ChunkSize)
 	c.SetWriteDeadline(time.Now().Add(transfer.IOTimeout))
 	if err := c.WriteJSON(proto.MsgFileHeader, proto.FileHeader{
@@ -981,7 +1020,7 @@ func (s *Server) handleFileGetV2(c *proto.Conn, hdr proto.FileHeader, who string
 		}
 		return
 	}
-	out.lastActive = time.Now()
+	out.lastActive.Store(time.Now().UnixNano())
 	if err != nil {
 		s.logf("向 %s 发送文件中断，等待续传: %v", who, err)
 	}
@@ -996,14 +1035,14 @@ func (s *Server) transferReaper() {
 		case <-s.closed:
 			return
 		case <-tk.C:
-			cutoff := time.Now().Add(-15 * time.Minute)
+			cutoff := time.Now().Add(-15 * time.Minute).UnixNano()
 			var expired []*hostIncoming
 			s.mu.Lock()
 			for k, tr := range s.inTransfers {
 				tr.connMu.Lock()
 				busy := tr.activeConn != nil
 				tr.connMu.Unlock()
-				if !busy && tr.lastActive.Before(cutoff) {
+				if !busy && tr.lastActive.Load() < cutoff {
 					delete(s.inTransfers, k)
 					expired = append(expired, tr)
 				}
@@ -1012,7 +1051,7 @@ func (s *Server) transferReaper() {
 				out.connMu.Lock()
 				busy := out.activeConn != nil
 				out.connMu.Unlock()
-				if !busy && out.lastActive.Before(cutoff) {
+				if !busy && out.lastActive.Load() < cutoff {
 					delete(s.outTransfers, k)
 				}
 			}
@@ -1129,6 +1168,8 @@ func (s *Server) handleVideo(c *proto.Conn) {
 	acks := make(chan struct{}, 32)
 	idrReq := make(chan struct{}, 4)
 	done := make(chan struct{})
+	videoDone := make(chan struct{})
+	defer close(videoDone)
 	go func() {
 		defer s.recoverSession("videoCtrl")
 		defer close(done)
@@ -1151,7 +1192,22 @@ func (s *Server) handleVideo(c *proto.Conn) {
 			case proto.MsgVideoSettings:
 				var v proto.VideoSettings
 				if json.Unmarshal(b, &v) == nil {
-					settings <- v
+					select {
+					case settings <- v:
+					case <-videoDone:
+						return
+					default:
+						select {
+						case <-settings:
+						default:
+						}
+						select {
+						case settings <- v:
+						case <-videoDone:
+							return
+						default:
+						}
+					}
 				}
 			}
 		}

@@ -84,6 +84,7 @@ type SavedPeer struct {
 	Name      string        `json:"name,omitempty"`
 	Remark    string        `json:"remark,omitempty"`
 	Password  string        `json:"password,omitempty"`
+	CertFP    string        `json:"certFp,omitempty"`
 	Window    *WindowBounds `json:"window,omitempty"`
 	UpdatedAt int64         `json:"updatedAt"`
 }

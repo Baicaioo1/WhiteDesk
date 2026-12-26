@@ -423,6 +423,15 @@ func (c *Clipboard) Read() (platform.ClipContent, error) {
 
 func (c *Clipboard) Set(cc platform.ClipContent) error {
 	var rc C.int = -1
+	var pngBytes []byte
+	if len(cc.DIB) > 0 && len(cc.Files) == 0 && !cc.HasText {
+		var err error
+		pngBytes, err = DIBToPNG(cc.DIB)
+		if err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
 	switch {
 	case len(cc.Files) > 0:
 		cs := C.CString(strings.Join(cc.Files, "\n"))
@@ -432,16 +441,12 @@ func (c *Clipboard) Set(cc platform.ClipContent) error {
 		cs := C.CString(cc.Text)
 		rc = C.wd_mac_clip_write_text(cs)
 		C.free(unsafe.Pointer(cs))
-	case len(cc.DIB) > 0:
-		pngBytes, err := DIBToPNG(cc.DIB)
-		if err != nil {
-			return err
-		}
+	case len(pngBytes) > 0:
 		rc = C.wd_mac_clip_write_png((*C.uint8_t)(unsafe.Pointer(&pngBytes[0])), C.int(len(pngBytes)))
 	default:
+		c.mu.Unlock()
 		return nil
 	}
-	c.mu.Lock()
 	c.lastCnt = int64(C.wd_mac_clip_change_count())
 	c.mu.Unlock()
 	if rc != 0 {

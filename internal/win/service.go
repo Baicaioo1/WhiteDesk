@@ -571,7 +571,12 @@ func SpawnActiveUserPipeProcess(exePath, cmdArgs string) (proc syscall.Handle, s
 	si.ShowWindow = 0
 	si.StdInput = inR
 	si.StdOutput = outW
-	si.StdErr = outW
+	if nul, err := syscall.Open("NUL", syscall.O_WRONLY, 0); err == nil {
+		defer syscall.CloseHandle(nul)
+		si.StdErr = nul
+	} else {
+		si.StdErr = 0
+	}
 
 	fullCmd := fmt.Sprintf(`"%s" %s`, exePath, cmdArgs)
 	cmdU16, err := syscall.UTF16FromString(fullCmd)

@@ -147,7 +147,10 @@ func Browse(wait time.Duration) ([]Host, error) {
 		}
 		if prev, exists := found[key]; exists {
 			prevIP, _, _ := net.SplitHostPort(prev.Addr)
-			// Prefer the NIC on the same /24 LAN subnet over virtual/secondary adapters.
+			// Never let a later reply from a different IP hijack an existing same-subnet DeviceID.
+			if sameSubnet(prevIP) && prevIP != ipStr {
+				continue
+			}
 			if sameSubnet(prevIP) && !sameSubnet(ipStr) {
 				continue
 			}

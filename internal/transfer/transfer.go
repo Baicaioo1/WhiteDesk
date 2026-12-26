@@ -774,7 +774,7 @@ func ReceiveChunked(c *proto.Conn, st *ReceiveState, total int64, prog Progress)
 				return st.tops, advanced, false, fmt.Errorf("unexpected chunk message %d", ct)
 			}
 			idx, off, crc, data, derr := proto.DecFileChunkHeader(cb)
-			if derr != nil || idx != uint32(e.Index) || off != curOff || curOff+int64(len(data)) > e.Size {
+			if derr != nil || idx != uint32(e.Index) || off != curOff || len(data) == 0 || len(data) > MaxChunkSize || curOff+int64(len(data)) > e.Size {
 				f.Close()
 				st.resumeOffset = curOff
 				return st.tops, advanced, false, errors.New("分块偏移或长度异常，准备重传")
@@ -856,6 +856,14 @@ func ReceiveChunked(c *proto.Conn, st *ReceiveState, total int64, prog Progress)
 // When unique is set, top-level names that already exist are renamed "name (1)".
 // It returns the absolute paths of the top-level items.
 func Receive(c *proto.Conn, dest string, unique bool, total int64, prog Progress) ([]string, error) {
+	return ReceiveMax(c, dest, unique, total, 0, prog)
+}
+
+// ReceiveMax behaves like Receive while aborting if cumulative received bytes exceed maxBytes (>0).
+func ReceiveMax(c *proto.Conn, dest string, unique bool, total, maxBytes int64, prog Progress) ([]string, error) {
+	if maxBytes > 0 && total > maxBytes {
+		return nil, errors.New("文件总大小超过自动接收上限")
+	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return nil, err
 	}
@@ -886,6 +894,9 @@ func Receive(c *proto.Conn, dest string, unique bool, total int64, prog Progress
 		}
 		if e.Size < 0 {
 			return tops, errors.New("negative size")
+		}
+		if maxBytes > 0 && done+e.Size > maxBytes {
+			return tops, errors.New("文件累计大小超过自动接收上限")
 		}
 		top, ok := rename[parts[0]]
 		if !ok {

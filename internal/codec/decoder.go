@@ -21,6 +21,9 @@ type Patch struct {
 
 // Decode parses a frame payload into patches. fbW/fbH bound the rectangles.
 func Decode(payload []byte, fbW, fbH int) ([]Patch, error) {
+	if fbW <= 0 || fbH <= 0 {
+		return nil, errors.New("invalid framebuffer dimensions")
+	}
 	if len(payload) < 2 {
 		return nil, errors.New("short frame")
 	}
@@ -31,6 +34,8 @@ func Decode(payload []byte, fbW, fbH int) ([]Patch, error) {
 		enc        byte
 		data       []byte
 	}
+	maxTotalPixels := int64(fbW) * int64(fbH) * 2
+	var totalPixels int64
 	items := make([]item, 0, n)
 	for i := 0; i < n; i++ {
 		if len(p) < 13 {
@@ -45,13 +50,17 @@ func Decode(payload []byte, fbW, fbH int) ([]Patch, error) {
 		}
 		l := int(binary.LittleEndian.Uint32(p[9:]))
 		p = p[13:]
-		if l > len(p) {
+		if l < 0 || l > len(p) {
 			return nil, errors.New("truncated rect")
 		}
 		it.data = p[:l]
 		p = p[l:]
 		if it.w <= 0 || it.h <= 0 || it.x+it.w > fbW || it.y+it.h > fbH {
 			return nil, fmt.Errorf("rect out of bounds %dx%d+%d+%d", it.w, it.h, it.x, it.y)
+		}
+		totalPixels += int64(it.w) * int64(it.h)
+		if totalPixels > maxTotalPixels {
+			return nil, errors.New("frame aggregate pixel limit exceeded")
 		}
 		items = append(items, it)
 	}

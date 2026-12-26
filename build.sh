@@ -3,7 +3,25 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="${VERSION:-1.2.8}"
+DEFAULT_VER="$(sed -n 's/.*AppVersion = "\([^"]*\)".*/\1/p' internal/config/version.go | head -n 1)"
+VERSION="${VERSION:-${DEFAULT_VER}}"
+BUILD_WIN=1
+BUILD_MAC=1
+NATIVE_DEV=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --native-dev) NATIVE_DEV=1; BUILD_WIN=0; BUILD_MAC=1 ;;
+        --mac-only) BUILD_WIN=0; BUILD_MAC=1 ;;
+        --win-only) BUILD_WIN=1; BUILD_MAC=0 ;;
+        *)
+            echo "Unknown option: $1" >&2
+            echo "Usage: $0 [--native-dev|--mac-only|--win-only]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 if [ ! -f rsrc_windows_amd64.syso ] || [ ! -f assets/AppIcon.icns ] || [ ! -f assets/icon.png ] || [ scripts/gen_icon.py -nt rsrc_windows_amd64.syso ] || [ scripts/gen_icon.py -nt assets/AppIcon.icns ] || [ scripts/gen_icon.py -nt assets/icon.png ]; then
     python3 scripts/gen_icon.py
@@ -13,11 +31,20 @@ mkdir -p dist
 rm -f dist/landesk.exe
 
 # 1. Windows x64 single-file executable
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w -X landesk/internal/config.AppVersion=${VERSION}" -o dist/WhiteDesk.exe .
-echo "built dist/WhiteDesk.exe"
+if [ "$BUILD_WIN" = "1" ]; then
+    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w -X landesk/internal/config.AppVersion=${VERSION}" -o dist/WhiteDesk.exe .
+    echo "built dist/WhiteDesk.exe"
+fi
 
-# 2. macOS Universal (.dmg + .zip staged in temp dir so LaunchServices/Spotlight never index dist/WhiteDesk.app)
-if [ "$(uname -s)" = "Darwin" ]; then
+# 2. macOS build (fast native dev binary OR parallel Universal .dmg + .zip staged in temp dir)
+if [ "$BUILD_MAC" = "1" ] && [ "$(uname -s)" = "Darwin" ]; then
+    if [ "$NATIVE_DEV" = "1" ]; then
+        DEV_ARCH="$(go env GOARCH)"
+        MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH="$DEV_ARCH" \
+            go build -ldflags "-X landesk/internal/config.AppVersion=${VERSION}" -o dist/WhiteDesk-dev .
+        echo "built dist/WhiteDesk-dev (${DEV_ARCH})"
+        exit 0
+    fi
     LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
     STAGE=$(mktemp -d)
     APP="$STAGE/WhiteDesk.app"
@@ -36,9 +63,13 @@ if [ "$(uname -s)" = "Darwin" ]; then
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
     MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-        go build -trimpath -ldflags "-s -w -X landesk/internal/config.AppVersion=${VERSION}" -o "$APP/Contents/MacOS/WhiteDesk_arm64" .
+        go build -trimpath -ldflags "-s -w -X landesk/internal/config.AppVersion=${VERSION}" -o "$APP/Contents/MacOS/WhiteDesk_arm64" . &
+    PID_ARM=$!
     MACOSX_DEPLOYMENT_TARGET=12.3 CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
-        go build -trimpath -ldflags "-s -w -X landesk/internal/config.AppVersion=${VERSION}" -o "$APP/Contents/MacOS/WhiteDesk_amd64" .
+        go build -trimpath -ldflags "-s -w -X landesk/internal/config.AppVersion=${VERSION}" -o "$APP/Contents/MacOS/WhiteDesk_amd64" . &
+    PID_AMD=$!
+    wait "$PID_ARM"
+    wait "$PID_AMD"
 
     lipo -create -output "$APP/Contents/MacOS/WhiteDesk" \
         "$APP/Contents/MacOS/WhiteDesk_arm64" \

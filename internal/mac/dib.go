@@ -96,6 +96,16 @@ func DIBToPNG(dib []byte) ([]byte, error) {
 // PNGToDIB converts PNG image bytes from macOS into a standard 32-bit bottom-up
 // Windows CF_DIB (40-byte BITMAPINFOHEADER + BGRA pixels).
 func PNGToDIB(pngBytes []byte) ([]byte, error) {
+	if len(pngBytes) > 16*1024*1024 {
+		return nil, errors.New("png exceeds 16 MiB limit")
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || int64(cfg.Width)*int64(cfg.Height) > 16_777_216 {
+		return nil, errors.New("png dimensions exceed safety cap")
+	}
 	src, err := png.Decode(bytes.NewReader(pngBytes))
 	if err != nil {
 		return nil, err

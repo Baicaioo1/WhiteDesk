@@ -433,6 +433,31 @@ static CFDataRef wd_srgb_icc_plist(void) {
     [_cond unlock];
 }
 
+- (void)shutdown {
+    [_cond lock];
+    _stopped = YES;
+    [_cond broadcast];
+    [_cond unlock];
+    if (self.stream) {
+        [self.stream removeStreamOutput:self type:SCStreamOutputTypeScreen error:nil];
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [self.stream stopCaptureWithCompletionHandler:^(NSError *e) {
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)));
+        self.stream = nil;
+    }
+    if (self.sampleQueue) {
+        dispatch_sync(self.sampleQueue, ^{});
+        self.sampleQueue = nil;
+    }
+    if (_vt) {
+        VTCompressionSessionInvalidate(_vt);
+        CFRelease(_vt);
+        _vt = NULL;
+    }
+}
+
 - (void)dealloc {
     if (_latestBuf) {
         CVPixelBufferRelease(_latestBuf);
@@ -511,6 +536,7 @@ void *wd_h264cap_open(uint32_t display_id, int width, int height, int fps, int b
         cap.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:cap];
         NSError *addErr = nil;
         if (![cap.stream addStreamOutput:cap type:SCStreamOutputTypeScreen sampleHandlerQueue:cap.sampleQueue error:&addErr]) {
+            [cap shutdown];
             if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "addStreamOutput failed");
             return NULL;
         }
@@ -523,6 +549,7 @@ void *wd_h264cap_open(uint32_t display_id, int width, int height, int fps, int b
         }];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
         if (startErr) {
+            [cap shutdown];
             if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "启动屏幕录制失败: %s", startErr.localizedDescription.UTF8String);
             return NULL;
         }
@@ -535,7 +562,7 @@ void *wd_h264cap_open(uint32_t display_id, int width, int height, int fps, int b
         BOOL ok = (cap->_latestBuf != NULL);
         [cap->_cond unlock];
         if (!ok) {
-            [cap.stream stopCaptureWithCompletionHandler:^(NSError *e) {}];
+            [cap shutdown];
             if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "未收到屏幕画面，请检查系统屏幕录制权限");
             return NULL;
         }
@@ -681,14 +708,7 @@ void wd_h264cap_close(void *handle) {
     if (!handle) return;
     @autoreleasepool {
         WDH264StreamDelegate *cap = (__bridge_transfer WDH264StreamDelegate *)handle;
-        if (cap.stream) {
-            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            [cap.stream stopCaptureWithCompletionHandler:^(NSError *e) {
-                dispatch_semaphore_signal(sem);
-            }];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)));
-            cap.stream = nil;
-        }
+        [cap shutdown];
     }
 }
 
@@ -733,6 +753,25 @@ void wd_h264cap_close(void *handle) {
     [_cond broadcast];
     [_cond unlock];
 }
+- (void)shutdown {
+    [_cond lock];
+    _stopped = YES;
+    [_cond broadcast];
+    [_cond unlock];
+    if (self.stream) {
+        [self.stream removeStreamOutput:self type:SCStreamOutputTypeScreen error:nil];
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [self.stream stopCaptureWithCompletionHandler:^(NSError *e) {
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)));
+        self.stream = nil;
+    }
+    if (self.sampleQueue) {
+        dispatch_sync(self.sampleQueue, ^{});
+        self.sampleQueue = nil;
+    }
+}
 - (void)dealloc {
     if (_latestBuf) {
         CVPixelBufferRelease(_latestBuf);
@@ -768,6 +807,7 @@ void *wd_bgracap_open(uint32_t display_id, int width, int height, char *err_buf,
         cap.sampleQueue = dispatch_queue_create("com.whitedesk.sck.bgra", DISPATCH_QUEUE_SERIAL);
         cap.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:cap];
         if (![cap.stream addStreamOutput:cap type:SCStreamOutputTypeScreen sampleHandlerQueue:cap.sampleQueue error:nil]) {
+            [cap shutdown];
             return NULL;
         }
         __block NSError *startErr = nil;
@@ -777,7 +817,10 @@ void *wd_bgracap_open(uint32_t display_id, int width, int height, char *err_buf,
             dispatch_semaphore_signal(sem);
         }];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
-        if (startErr) return NULL;
+        if (startErr) {
+            [cap shutdown];
+            return NULL;
+        }
 
         [cap->_cond lock];
         if (!cap->_latestBuf) {
@@ -786,7 +829,7 @@ void *wd_bgracap_open(uint32_t display_id, int width, int height, char *err_buf,
         BOOL ok = (cap->_latestBuf != NULL);
         [cap->_cond unlock];
         if (!ok) {
-            [cap.stream stopCaptureWithCompletionHandler:^(NSError *e) {}];
+            [cap shutdown];
             return NULL;
         }
         return (void *)CFBridgingRetain(cap);
@@ -889,6 +932,15 @@ static void wd_vt_decode_cb(void *decompressionOutputRefCon, void *sourceFrameRe
         _decodedPix = NULL;
     }
     @synchronized(self) {
+        if (_layer) {
+            CALayer *l = _layer;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                l.contents = nil;
+                [CATransaction commit];
+            });
+        }
         if (_presentedPix) {
             IOSurfaceRef oldSurf = CVPixelBufferGetIOSurface(_presentedPix);
             if (oldSurf) {

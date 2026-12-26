@@ -41,3 +41,13 @@ func TestPNGAndDIBRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestPNGToDIBRejectsOversizedPayload(t *testing.T) {
+	big := make([]byte, 16*1024*1024+1)
+	if _, err := PNGToDIB(big); err == nil {
+		t.Fatal("expected error for PNG > 16 MiB")
+	}
+	if _, err := PNGToDIB([]byte("not-a-png")); err == nil {
+		t.Fatal("expected error for invalid PNG bytes")
+	}
+}

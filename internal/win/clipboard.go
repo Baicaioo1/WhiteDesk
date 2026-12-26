@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -45,7 +46,7 @@ var (
 // logged-in console user's token so it reads and writes the interactive user's
 // Windows 10/11 clipboard compartment rather than SYSTEM's isolated clipboard.
 type Clipboard struct {
-	hwnd          uintptr
+	hwnd          atomic.Uintptr
 	updates       chan platform.ClipContent
 	calls         chan func()
 	closed        chan struct{}
@@ -109,15 +110,15 @@ func (c *Clipboard) revertImpersonation() {
 // desktop, impersonates the logged-in console user when running as SYSTEM, and
 // (re)creates the message-only clipboard window under that user's token.
 func (c *Clipboard) bindUserAndWindow() error {
-	if c.hwnd != 0 {
-		KillTimer(c.hwnd, clipTimerID)
-		KillTimer(c.hwnd, clipPollTimerID)
-		pRemoveClipboardFormatListener.Call(c.hwnd)
-		DestroyWindow(c.hwnd)
+	if old := c.hwnd.Load(); old != 0 {
+		KillTimer(old, clipTimerID)
+		KillTimer(old, clipPollTimerID)
+		pRemoveClipboardFormatListener.Call(old)
+		DestroyWindow(old)
 		clipMu.Lock()
-		delete(clipWindows, c.hwnd)
+		delete(clipWindows, old)
 		clipMu.Unlock()
-		c.hwnd = 0
+		c.hwnd.Store(0)
 	}
 
 	c.revertImpersonation()
@@ -152,7 +153,7 @@ func (c *Clipboard) bindUserAndWindow() error {
 		return errors.New("创建剪贴板窗口失败")
 	}
 
-	c.hwnd = hwnd
+	c.hwnd.Store(hwnd)
 	clipMu.Lock()
 	clipWindows[hwnd] = c
 	clipMu.Unlock()
@@ -192,11 +193,11 @@ func (c *Clipboard) run(ready chan error) {
 	}
 	ready <- nil
 	MessageLoop(nil)
-	if c.hwnd != 0 {
+	if old := c.hwnd.Load(); old != 0 {
 		clipMu.Lock()
-		delete(clipWindows, c.hwnd)
+		delete(clipWindows, old)
 		clipMu.Unlock()
-		c.hwnd = 0
+		c.hwnd.Store(0)
 	}
 	close(c.closed)
 }
@@ -270,7 +271,7 @@ func clipWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case WM_DESTROY:
 		// Only quit the message loop on final Close(), not during user-token rebind.
-		if c.hwnd == hwnd {
+		if c.hwnd.Load() == hwnd {
 			PostQuitMessage(0)
 		}
 		return 0
@@ -283,10 +284,14 @@ func (c *Clipboard) Updates() <-chan platform.ClipContent { return c.updates }
 
 // Close stops watching.
 func (c *Clipboard) Close() {
-	if c == nil || c.hwnd == 0 {
+	if c == nil {
 		return
 	}
-	PostMessage(c.hwnd, WM_CLOSE, 0, 0)
+	h := c.hwnd.Load()
+	if h == 0 {
+		return
+	}
+	PostMessage(h, WM_CLOSE, 0, 0)
 }
 
 func (c *Clipboard) invoke(f func() error) error {
@@ -301,7 +306,7 @@ func (c *Clipboard) invoke(f func() error) error {
 	default:
 		return errors.New("clipboard busy")
 	}
-	if h := c.hwnd; h != 0 {
+	if h := c.hwnd.Load(); h != 0 {
 		PostMessage(h, wmClipInvoke, 0, 0)
 	}
 	select {
@@ -330,8 +335,8 @@ func (c *Clipboard) ensureTokenFresh() {
 func (c *Clipboard) open(forWrite bool) bool {
 	c.ensureTokenFresh()
 	for i := 0; i < 16; i++ {
-		if c.hwnd != 0 {
-			if r, _, _ := pOpenClipboard.Call(c.hwnd); r != 0 {
+		if h := c.hwnd.Load(); h != 0 {
+			if r, _, _ := pOpenClipboard.Call(h); r != 0 {
 				return true
 			}
 		}

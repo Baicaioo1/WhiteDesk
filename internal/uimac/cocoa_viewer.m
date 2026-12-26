@@ -945,11 +945,15 @@ void wd_viewer_toggle_maximize(int viewer_id) {
     });
 }
 
+static _Atomic uint64_t g_viewer_frame_gen = 0;
+
 void wd_viewer_draw_bgra(int viewer_id, const uint8_t *bgra, int width, int height) {
     if (!bgra || width <= 0 || height <= 0) return;
+    uint64_t myGen = __c11_atomic_fetch_add(&g_viewer_frame_gen, 1, __ATOMIC_RELAXED) + 1;
     size_t byteLen = (size_t)width * (size_t)height * 4;
     NSData *copyData = [NSData dataWithBytes:bgra length:byteLen];
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (__c11_atomic_load(&g_viewer_frame_gen, __ATOMIC_RELAXED) != myGen) return;
         WDViewerWindow *win = g_viewers[@(viewer_id)];
         if (!win || !win.remoteView) return;
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);

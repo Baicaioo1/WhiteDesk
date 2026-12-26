@@ -135,6 +135,7 @@ type bridgedClipboard struct {
 	closed  chan struct{}
 
 	mu       sync.Mutex
+	stdinMu  sync.Mutex
 	stdinW   *os.File
 	lastRead platform.ClipContent
 	fallback *win.Clipboard
@@ -266,7 +267,10 @@ func (b *bridgedClipboard) Set(cc platform.ClipContent) error {
 	fb := b.fallback
 	b.mu.Unlock()
 	if w != nil {
-		if err := writeClipFrame(w, clipOpSet, cc); err == nil {
+		b.stdinMu.Lock()
+		err := writeClipFrame(w, clipOpSet, cc)
+		b.stdinMu.Unlock()
+		if err == nil {
 			return nil
 		}
 	}

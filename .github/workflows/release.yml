@@ -67,7 +67,7 @@ jobs:
       - name: Build Windows Portable & Setup Installer
         shell: pwsh
         run: |
-          $ver = "1.2.2"
+          $ver = (Select-String -Path "internal/config/version.go" -Pattern 'AppVersion = "([^"]+)"').Matches[0].Groups[1].Value
           if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
             $ver = "${{ github.ref_name }}".TrimStart("v")
           } elseif ("${{ github.event.inputs.version }}" -ne "") {
@@ -126,7 +126,7 @@ jobs:
 
       - name: Build macOS Universal Bundle, DMG & ZIP
         run: |
-          VER="1.2.2"
+          VER="$(sed -n 's/.*AppVersion = "\([^"]*\)".*/\1/p' internal/config/version.go | head -n 1)"
           INPUT_VER="${{ github.event.inputs.version }}"
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"

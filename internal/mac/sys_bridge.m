@@ -224,8 +224,11 @@ int wd_mac_clip_read(char **out_files_joined, char **out_text,
             }
 
             NSString *str = [pb stringForType:NSPasteboardTypeString];
-            if (str != nil && str.length > 0) {
-                *out_text = strdup(str.UTF8String);
+            if (str != nil && str.length > 0 && str.length <= (4 * 1024 * 1024)) {
+                const char *utf8 = str.UTF8String;
+                if (utf8 && strlen(utf8) <= (4 * 1024 * 1024)) {
+                    *out_text = strdup(utf8);
+                }
                 return;
             }
 
