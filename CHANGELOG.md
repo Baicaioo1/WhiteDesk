@@ -2,6 +2,20 @@
 
 WhiteDesk 的版本变更记录。每次发布新版时，`scripts/sync_readme.py` 会自动读取本文件顶部最新条目，同步更新中英文 README 的「最新更新 / What's New」卡片以及 GitHub Release 发布说明。
 
+## [v1.2.9] - 2026-12-27
+
+### 中文更新摘要
+- **`LDSK2` P-256 SPAKE2 双向鉴权与 TLS 绑定**：升级零依赖 P-256 SPAKE2 握手并绑定 TLS `ekm`（服务端先证知口令，防离线词典与中继攻击），`Accept` 向后兼容旧版 `LDSK1` 并加固错误口令限流计数。
+- **路径穿越、Windows SYSTEM 提权与资源炸弹防护**：文件传输拒绝 `..` 穿越、超限分片与不安全收件箱目录（屏蔽服务二进制目录及 `%SystemRoot%` / `Program Files`）；解码器限制总像素上限，macOS 剪贴板锁定并发并限制文本/PNG 大小。
+- **音视频生命周期、竞态修复与测试**：补齐 `ScreenCaptureKit` / `VideoToolbox` `-shutdown` 销毁释放与 Cocoa 帧合并；修复 `host`/`viewer`/`win` 多处数据竞态，新增 9 包 `-race` 与 fuzz 测试及 `Makefile` 并行构建。
+
+### Highlights (EN)
+- **`LDSK2` P-256 SPAKE2 auth bound to TLS `ekm`**: Zero-dependency server-proves-first handshake with legacy `LDSK1` compatibility and strict brute-force failure counting on disconnects.
+- **Path traversal, Windows SYSTEM LPE & bomb protections**: Rejects traversal IDs, oversized chunks, and unsafe system inbox paths; enforces decoder pixel caps and macOS clipboard mutex/size limits.
+- **Media lifecycle, race fixes & tests**: Added `ScreenCaptureKit`/`VideoToolbox` `-shutdown` cleanup, Cocoa frame coalescing, race fixes across host/viewer/win, fuzz + `-race` suites, and a parallel `Makefile` workflow.
+
+---
+
 ## [v1.2.8] - 2026-12-24
 
 ### 中文更新摘要
